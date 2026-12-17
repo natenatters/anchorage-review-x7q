@@ -1,0 +1,785 @@
+<!doctype html>
+<meta charset="utf-8"><title>The Anchorage in 3D</title>
+<!--
+  Sources: ground heights Welsh Government 1 m LiDAR (2020-23); aerial Google; boundary HM Land Registry INSPIRE (indicative);
+  wall/roof textures cut from the Rightmove listing 95662173. Built for private use.
+  Controls (like Google Maps): drag to move around, scroll to zoom, Shift+drag or right-drag to turn and tilt, compass resets north. Walk mode: drag to look, WASD to walk, click the ground to go there.
+  The panel (bottom right): photo walk-through, plus photo, tree and walk toggles. Arrow keys step through photos; Esc returns.
+  Positions for stops marked "rough" were judged by eye.
+  Accuracy: footprints and roof heights from aerial + LiDAR + floor plan; details (steps, rocks, pole, bench) are placed by eye
+  from photos. The gas tank is left out (position unknown). ?v=top|east|west|south|north picks a start view.
+-->
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#bcd3e6}
+#compass{position:fixed;top:12px;right:12px;width:44px;height:44px;padding:0;border:0;border-radius:50%;background:#fffd;cursor:pointer;box-shadow:0 2px 8px #0003}
+#compass svg{width:100%;height:100%}
+#needle{transform-origin:20px 20px}
+#t.off,#pic.off{opacity:.4} #walk.on{background:#0002}
+small{position:fixed;right:6px;bottom:4px;font:9px system-ui;color:#fffa;text-shadow:0 0 2px #000}
+#bar,#compass,small{z-index:2}
+#bar{position:fixed;right:12px;bottom:22px;width:min(300px,42vw);background:#fffd;border-radius:14px;padding:6px;box-shadow:0 4px 18px #0004}
+#num{position:absolute;left:14px;top:14px;background:#000b;color:#fff;font:600 12px system-ui;padding:2px 8px;border-radius:10px;pointer-events:none}
+#thumb{display:block;width:100%;aspect-ratio:3/2;object-fit:cover;border-radius:9px;cursor:pointer}
+#bar div{display:flex;justify-content:center;gap:4px;padding-top:4px}
+#bar button{width:32px;height:30px;border:0;border-radius:15px;background:none;font-size:20px;cursor:pointer}
+#bar button:hover{background:#0001}
+#modal{position:fixed;inset:0;background:#000c;display:none;align-items:center;justify-content:center;z-index:5;cursor:zoom-out}
+#modal.on{display:flex}
+#modal img{max-width:94vw;max-height:94vh;border-radius:6px}
+#shut{display:none} #bar.on #shut{display:block}
+</style>
+<button id="compass" title="North"><svg viewBox="0 0 40 40"><g id="needle"><path d="M20 4 L26 20 L14 20Z" fill="#d33"/><path d="M20 36 L26 20 L14 20Z" fill="#999"/></g><text x="20" y="3.5" font-size="0" /></svg></button>
+<div id="bar"><img id="thumb" alt="Photo" title="Enlarge photo"><span id="num"></span><div><button id="prev" title="Previous photo">‹</button><button id="play" title="Play">▶</button><button id="next" title="Next photo">›</button><button id="pic" title="Show or hide the photo">🖼</button><button id="t" title="Trees">🌳</button><button id="walk" title="Walk">🚶</button><button id="plan" title="Floor plan: ground, upper, off" style="width:auto;padding:0 10px;font-size:13px">Plan</button><button id="bld" title="Show one house on its own" style="width:auto;padding:0 10px;font-size:13px">Both</button><button id="shut" title="Back to 3D">✕</button></div></div>
+<small>© Crown copyright · HM Land Registry · Welsh Government LiDAR · Google · OpenStreetMap contributors · AWS Terrain Tiles</small>
+<div id="modal"><img alt=""></div>
+<script type="importmap">{"imports":{"three":"https://unpkg.com/three@0.170.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.170.0/examples/jsm/"}}</script>
+<script type="module">
+import * as THREE from "three";
+import {OrbitControls} from "three/addons/controls/OrbitControls.js";
+const D = await (await fetch("model/data.json", {cache:"no-store"})).json();
+const V3 = (x,y,z) => new THREE.Vector3(x,y,z);
+const R = new THREE.WebGLRenderer({antialias:true}); R.setSize(innerWidth, innerHeight); R.setPixelRatio(devicePixelRatio);
+R.shadowMap.enabled = true; R.shadowMap.type = THREE.PCFSoftShadowMap; document.body.append(R.domElement);
+const S = new THREE.Scene(); S.background = new THREE.Color(0xbcd3e6); S.fog = new THREE.Fog(0xbcd3e6, 900, 30000);
+const C = new THREE.PerspectiveCamera(40, innerWidth/innerHeight, 1, 40000), O = new OrbitControls(C, R.domElement);
+S.add(new THREE.HemisphereLight(0xffffff, 0x7d7a62, 1.9));
+const sun = new THREE.DirectionalLight(0xfff1d6, 1.6); sun.position.set(25, 60, 45); sun.castShadow = true; sun.shadow.mapSize.set(2048,2048);
+Object.assign(sun.shadow.camera, {left:-45,right:45,top:45,bottom:-45}); sun.shadow.bias = -.0005; S.add(sun);
+
+// world: x = metres east of e=100, z = metres south of s=95, y = metres above 165
+const N = D.size, X = e => e-100, Z = s => s-95;
+const height = (x,z) => { const e = Math.min(N-1.001, Math.max(0, x+100-.5)), s = Math.min(N-1.001, Math.max(0, z+95-.5)),
+  i = e|0, j = s|0, a = e-i, b = s-j, h = (p,q) => D.dtm[q*N+p] - 165;
+  return h(i,j)*(1-a)*(1-b) + h(i+1,j)*a*(1-b) + h(i,j+1)*(1-a)*b + h(i+1,j+1)*a*b; };
+
+const L = new THREE.TextureLoader();
+const tx = (n, rx, ry) => { const t = L.load(n); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  if (rx) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(rx, ry); } return t; };
+const mat = (c, o={}) => new THREE.MeshLambertMaterial({side:THREE.DoubleSide, ...(typeof c === "number" ? {color:c} : {map:c}), ...o});
+const photo = n => mat(tx(`model/tex/${n}.jpg?${Date.now()}`));
+const stone = mat(tx("model/tex/stone.jpg", .45, .45)), slate = mat(tx("model/tex/slate.jpg", .4, .4), {color:0x8b9099});
+const render = mat(0xc9b996), white = mat(0xeeeeea), dark = mat(0x2b2e31), wood = mat(0x8a6b4a), iron = mat(0x24211f);
+const add = (m, parent=S) => { m.castShadow = m.receiveShadow = true; parent.add(m); return m; };
+const box = (w,h,d,m,x,y,z,p=S,ry=0) => { const b = add(new THREE.Mesh(new THREE.BoxGeometry(w,h,d), m), p); b.position.set(x,y,z); b.rotation.y = ry; return b; };
+const cyl = (r,h,m,x,y,z,p=S) => { const c = add(new THREE.Mesh(new THREE.CylinderGeometry(r,r,h,10), m), p); c.position.set(x,y,z); return c; };
+// flat polygon from 3D points; uv given per point, or metres along the two widest axes
+function face(pts, m, p=S, uv) {
+  const n = new THREE.Triangle(pts[0],pts[1],pts[2]).getNormal(V3());
+  if (!uv && Math.abs(n.y) > .4 && Math.abs(n.y) < .95) {       /* pitched roofs: courses run level, along the eaves */
+    const along = V3(n.z, 0, -n.x).normalize(), up = n.clone().cross(along); uv = pts.map(v => [v.dot(along), v.dot(up)]); }
+  uv ||= pts.map(v => Math.abs(n.y) > .4 ? [v.x, v.z] : Math.abs(n.x) > Math.abs(n.z) ? [v.z, v.y] : [v.x, v.y]);
+  const P = [], U = [];
+  for (let i = 1; i < pts.length-1; i++) for (const k of [0,i,i+1]) { P.push(...pts[k].toArray()); U.push(...uv[k]); }
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(P,3)); g.setAttribute("uv", new THREE.Float32BufferAttribute(U,2)); g.computeVertexNormals();
+  return add(new THREE.Mesh(g, m), p);
+}
+// a wall from a (left) to b (right), seen from outside, textured with one whole photo
+const wall = (a, b, h, m, p, y=0) => face([V3(a[0],y,a[1]), V3(b[0],y,b[1]), V3(b[0],y+h,b[1]), V3(a[0],y+h,a[1])], m, p, [[0,0],[1,0],[1,1],[0,1]]);
+
+const SH = await (await fetch("model/shape.json", {cache:"no-store"})).json();
+const C_ = await (await fetch("model/concrete.json", {cache:"no-store"})).json();
+const lanePts = [[-122,130],[-101,116],[-88,92],[-60,19],[-52.1,1.1],[-49.6,-6.5],[-47.15,-14.1],[-44.7,-21.7],[-43.4,-25.5],[-33,-52],[-26,-69],[-6,-98],[17,-130],[31,-137]];
+const drivePts = [[-38,-6.6],[-34,-4.6],[-30,-3.2],[-24,-2.3],[-18,-1.4],[-13,.3],[-9.5,2.4],[-6,4.4],[-3.2,5.2]];
+const spurPts = [[-4,4.8],[0,5.5],[4.7,6.7],[9,7.4],[14,7.9],[18,6.8]];
+const barnDrivePts = [[-26,-69],[-17,-52],[-9.5,-37.5],[-5,-28.5],[-1,-20],[3.5,-13]];
+/* the hardstanding: level at door height in the yard, then a flat road running past the side of the house
+   (the 1 m laser grid is lumpy there) */
+{ const inside = (x,z,p) => p.reduce((c,a,i) => { const b = p[(i+1)%p.length]; return (a[1] > z) !== (b[1] > z) && x < (b[0]-a[0])*(z-a[1])/(b[1]-a[1])+a[0] ? !c : c; }, false);
+  const dist = (x,z,p) => inside(x,z,p) ? 0 : Math.min(...p.map((a,i) => { const b = p[(i+1)%p.length], ux = b[0]-a[0], uz = b[1]-a[1], k = Math.max(0, Math.min(1, ((x-a[0])*ux+(z-a[1])*uz)/(ux*ux+uz*uz||1)));
+    return Math.hypot(x-a[0]-ux*k, z-a[1]-uz*k); }));
+  for (let j = 0; j < D.size; j++) for (let i = 0; i < D.size; i++) { const x = i-99.5, z = j-94.5, d = Math.min(...["road","middle","yard","past","fill","pathE"].map(n => dist(x,z,C_[n])));
+    if (d >= 3.5) continue;
+    const t = 165 + 3.3 + .55*Math.min(1, Math.max(0, -x/3)), k = Math.min(1, Math.max(0, (3.5-d)/1.5));
+    D.dtm[j*D.size+i] += (t - D.dtm[j*D.size+i])*k; }
+  /* about a car's width of flat ground behind the house, then the hill. The back is level and about 4 ft above the front;
+     only the links slope: up from the yard, and past the conservatory end down towards the road */
+  const [cx,cz,yaw] = C_.frame[0], c = Math.cos(yaw), s = Math.sin(yaw), clamp = v => Math.max(0, Math.min(1, v));
+  for (let j = 0; j < D.size; j++) for (let i = 0; i < D.size; i++) { const x = i-99.5, z = j-94.5, d = dist(x,z,C_.terrace);
+    if (d >= 1.4) continue;
+    const a = (x-cx)*c - (z-cz)*s, b = (x-cx)*s + (z-cz)*c;                 /* across and along the house */
+    let t = 3.85 + 1.3*clamp((b+3.4)/1.0);       /* flat along the whole back; a short slope up from the yard */
+    if (b > 4.2) t += (4.1 - t)*clamp((a+2.7)/4.9);
+    D.dtm[j*D.size+i] += (165+t - D.dtm[j*D.size+i])*Math.min(1, (1.4-d)/.9); }
+  /* level floor under the block shed and its sheeted lean-to along the west wall (photo 30), so the bank doesn't bury them */
+  const shed = [[-4.4,11.0],[-8.8,13.4],[-3.8,21.6],[.7,19.0]];
+  for (let j = 0; j < D.size; j++) for (let i = 0; i < D.size; i++) { const x = i-99.5, z = j-94.5, d = dist(x,z,shed);
+    if (d >= 1.8) continue;
+    D.dtm[j*D.size+i] += (165+3.6 - D.dtm[j*D.size+i])*Math.min(1, (1.8-d)/1.2); }
+  /* the flagged patio south of the conservatory is level, with the ground eased in around it (photos 28 and 29) */
+  for (let j = 0; j < D.size; j++) for (let i = 0; i < D.size; i++) { const x = i-99.5, z = j-94.5, d = dist(x,z,C_.patio);
+    if (d >= 3.2) continue;
+    D.dtm[j*D.size+i] += (165+3.45 - D.dtm[j*D.size+i])*Math.min(1, (3.2-d)/2.4); }
+  /* the conservatory stands on a stone plinth: the ground beside it is below the floor, so its windows have clear wall under them (photo 28) */
+  for (let j = 0; j < D.size; j++) for (let i = 0; i < D.size; i++) { const x = i-99.5, z = j-94.5, d = dist(x,z,[[2.8,19.1],[5.1,17.5],[6.9,20.2],[4.6,21.8]]);
+    if (d >= 2.4) continue;
+    D.dtm[j*D.size+i] += (165+2.85 - D.dtm[j*D.size+i])*Math.min(1, (2.4-d)/1.4); }
+  /* beside photo 22: the land right of the passage is well above the path and meets a 6 ft stone wall across its end */
+  { const cx = 11.4, cz = 3.7, f = [.829,-.559], r = [.559,.829], at = (a,l) => [cx+f[0]*a+r[0]*l, cz+f[1]*a+r[1]*l];
+    const g0 = D.dtm[Math.round(cz+94.5)*D.size + Math.round(cx+99.5)] - 165, top = g0 + 1.7;
+    for (const poly of [[at(-1,1.1),at(11,1.1),at(11,9),at(-1,9)], [at(7.4,-1.8),at(11,-1.8),at(11,9),at(7.4,9)]])
+      for (let j = 0; j < D.size; j++) for (let i = 0; i < D.size; i++) { const x = i-99.5, z = j-94.5, d = dist(x,z,poly);
+        if (d >= 1.6) continue; D.dtm[j*D.size+i] += (165+top - D.dtm[j*D.size+i])*Math.min(1, (1.6-d)/1.1); } }
+  /* drives, trails and the lane are graded: the laser height under them is lumpy (walls, trees, banks), so along each line it is replaced by a smoothed profile,
+     which is also what a person walking them sees */
+  const grade = (pts, half, feather, win) => { let len = 0; const seg = [], P = [];
+    for (let k = 1; k < pts.length; k++) { const l = Math.hypot(pts[k][0]-pts[k-1][0], pts[k][1]-pts[k-1][1]); seg.push(l); len += l; }
+    const n = Math.max(2, Math.round(len));
+    for (let i = 0; i <= n; i++) { let s = i/n*len, k = 0; while (k < seg.length-1 && s > seg[k]) { s -= seg[k]; k++; } const f = Math.min(1, s/seg[k]); P.push([pts[k][0]+(pts[k+1][0]-pts[k][0])*f, pts[k][1]+(pts[k+1][1]-pts[k][1])*f]); }
+    const at_ = (x,z) => D.dtm[Math.min(D.size-1, Math.max(0, Math.round(z+94.5)))*D.size + Math.min(D.size-1, Math.max(0, Math.round(x+99.5)))] - 165;
+    const raw = P.map(p => at_(p[0], p[1])), prof = raw.map((_, i) => { let a = 0, c = 0; for (let j = Math.max(0, i-win); j <= Math.min(n, i+win); j++) { a += raw[j]; c++; } return a/c; });
+    const R = half+feather, best = new Float32Array(D.size*D.size).fill(1e9), tgt = new Float32Array(D.size*D.size);
+    P.forEach(([px,pz], q) => { for (let j = Math.max(0, Math.floor(pz+94.5-R)); j <= Math.min(D.size-1, Math.ceil(pz+94.5+R)); j++) for (let i = Math.max(0, Math.floor(px+99.5-R)); i <= Math.min(D.size-1, Math.ceil(px+99.5+R)); i++) {
+      const d = Math.hypot(i-99.5-px, j-94.5-pz), id = j*D.size+i; if (d < best[id]) { best[id] = d; tgt[id] = prof[q]; } } });
+    for (let id = 0; id < best.length; id++) if (best[id] < R) D.dtm[id] += (165+tgt[id] - D.dtm[id])*(best[id] <= half ? 1 : 1-(best[id]-half)/feather); };
+  grade(lanePts.filter(p => p[0] > -99 && p[0] < 99 && p[1] > -94 && p[1] < 104), 2.6, 3, 5);
+  grade(drivePts, 1.9, 2.6, 4); grade([[6.5,7.3],...spurPts.slice(2)], 1.5, 2.2, 3); grade(barnDrivePts, 2.0, 2.6, 4);
+}
+// ground
+const geo = new THREE.PlaneGeometry(N-1, N-1, N-1, N-1); geo.rotateX(-Math.PI/2); geo.translate(X(N/2), 0, Z(N/2));
+D.dtm.forEach((z,i) => geo.attributes.position.setY(i, z-165));
+{ const [bx,bz,yaw,bw,bl] = SH.passage.frame, c = Math.cos(yaw), s = Math.sin(yaw), a = geo.attributes.position;
+  for (let i = 0; i < a.count; i++) { const dx = a.getX(i)-bx, dz = a.getZ(i)-bz, x = dx*c - dz*s, z = dx*s + dz*c;
+    if ((x > -bw-4.4 && x < -bw+1 && z > -bl && z < bl+.5) || (x > -bw+.4 && x < bw+.4 && z >= bl-.2 && z < bl+2.4)) a.setY(i, Math.min(a.getY(i), SH.passage.floor-.08));
+    /* notch for the steps so the bank does not bury them */
+    const P0 = [0, bl+.87], P1 = [-bw-1.65, bl+2.34], ux = P1[0]-P0[0], uz = P1[1]-P0[1];
+    const k = Math.max(0, Math.min(1, ((x-P0[0])*ux + (z-P0[1])*uz) / (ux*ux+uz*uz)));
+    if (Math.hypot(x-P0[0]-ux*k, z-P0[1]-uz*k) < 1.25) a.setY(i, Math.min(a.getY(i), SH.passage.floor + (2.1-SH.passage.floor)*k - .2)); } }
+const land = add(new THREE.Mesh(geo, mat(tx("model/ground.jpg")))); land.castShadow = false;
+
+let seed = 7; const rnd = () => (seed = seed*16807 % 2147483647) / 2147483647;
+/* behind a photo the aerial image (and its boundary line) is swapped for plain turf */
+const aerial = await (async () => { const img = new Image(); img.src = "model/ground.jpg"; await img.decode();
+  const cv = document.createElement("canvas"); cv.width = img.width; cv.height = img.height; const g = cv.getContext("2d", {willReadFrequently:true});
+  g.drawImage(img,0,0); const sharp = g.getImageData(0,0,cv.width,cv.height); g.filter = "blur(5px)"; g.drawImage(img,0,0); g.filter = "none";
+  const soft = g.getImageData(0,0,cv.width,cv.height), a = sharp.data, b = soft.data;
+  for (let i = 0; i < a.length; i += 4) { const line = a[i] > 170 && a[i+1] > 130 && a[i+2] < 120 && a[i]-a[i+2] > 90, k = ((b[i]+b[i+1]+b[i+2])/3-80)*.16;
+    b[i] = line ? 240 : 146+k; b[i+1] = line ? 190 : 162+k; b[i+2] = line ? 50 : 118+k; }
+  g.putImageData(soft,0,0); const lines = new Image(); lines.src = "model/parcels.png"; await lines.decode(); g.drawImage(lines,0,0,cv.width,cv.height); const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8; return mat(t); })();
+land.material = aerial;
+const turf = (() => { const cv = document.createElement("canvas"); cv.width = cv.height = 256; const g = cv.getContext("2d");
+  g.fillStyle = "#6f8040"; g.fillRect(0,0,256,256); const cols = ["#7f9347","#5d6c37","#8c8a4a","#857b50","#90a152"];
+  for (let i = 0; i < 2800; i++) { g.fillStyle = cols[rnd()*cols.length|0]; g.globalAlpha = .5; g.beginPath(); g.arc(rnd()*256, rnd()*256, 1+rnd()*(i < 70 ? 24 : 4), 0, 7); g.fill(); }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(36,36); t.anisotropy = 8; return mat(t); })();
+
+// ---------- buildings: shapes solved from the photos (model/shape.json) ----------
+const brickwork = (() => { const cv = document.createElement("canvas"); cv.width = cv.height = 256; const g = cv.getContext("2d");
+  g.fillStyle = "#c6b7a2"; g.fillRect(0,0,256,256);
+  for (let r = 0; r < 8; r++) for (let x = -(r%2)*32; x < 256; x += 64) { g.fillStyle = ["#a4513b","#8f4332","#b5654a","#9a4a36"][rnd()*4|0]; g.fillRect(x+3, r*32+3, 58, 26); }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(1.7,1.7); return mat(t); })();
+const mats = {stone, slate, render, white, barge:mat(0xd8d2c4), block:mat(0xa9a7a0), plastic:mat(0xb7c2c6,{emissive:0x262c2f}), sheet:mat(0xa9aba5,{emissive:0x2e2e2c}), sheet2:mat(0x8b8c86,{emissive:0x262624}),
+  floor:mat(0x7d5566), brick:brickwork};
+const soffit = mat(0xbdb19b, {emissive:0x383228});                 /* timber under the eaves, so they don't read as black slabs */
+for (const f of SH.faces) if (f.m === "slate") face(f.p.map(p => V3(p[0], p[1]-.05, p[2])), soffit, S).castShadow = false;
+const vanPanels = [];                                              /* the caravan's picture panels, hidden with it */
+for (const f of SH.faces) { const m = face(f.p.map(p => V3(...p)), mats[f.m] ||= photo(f.m), S, f.uv); if (f.m.startsWith("van_")) vanPanels.push(m); }
+{ const [x,y,z] = SH.chimney; box(.55,2.0,.55, stone, x, y-.05, z, S, SH.yaw); cyl(.13,.45, mat(0xa9543a), x, y+1.15, z); }
+{ const [x,y,z] = SH.bchim; box(.45,2.1,.45, stone, x, y-.35, z, S, SH.yaw); }
+for (const f of SH.faces) if (f.m === "gable" || f.m === "barn_e") {          /* stone footing into the slope */
+  const [p,q] = f.p; face([V3(p[0],p[1]-3,p[2]), V3(q[0],q[1]-3,q[2]), V3(...q), V3(...p)], stone); }
+
+// ---------- outside ----------
+const behindParts = [];
+// sunken passage west of the barn: floor, rail on brick posts, table and chairs, rocks against the cutting
+const paving = (base, blot, joint, cell, repeat) => { const cv = document.createElement("canvas"); cv.width = cv.height = 512; const g = cv.getContext("2d");
+  g.fillStyle = base; g.fillRect(0,0,512,512);
+  for (let i = 0; i < 3500; i++) { g.fillStyle = blot[rnd()*blot.length|0]; g.globalAlpha = .28; g.beginPath(); g.arc(rnd()*512, rnd()*512, 1+rnd()*(i < 120 ? 34 : 4), 0, 7); g.fill(); }
+  g.globalAlpha = 1; g.strokeStyle = joint; g.lineWidth = 6;
+  if (cell) for (let y = 0; y < 512; y += cell[1]) { const off = (y/cell[1])%2 ? cell[0]/2 : 0;
+    g.beginPath(); g.moveTo(0,y); g.lineTo(512,y); for (let x = off; x <= 512; x += cell[0]) { g.moveTo(x,y); g.lineTo(x,y+cell[1]); } g.stroke(); }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat,repeat); t.anisotropy = 8; return mat(t); };
+const concrete = paving("#c4c1b2", ["#a9a696","#d6d3c6","#8f9066","#98917c"], "#8d8a7c", null, .3);
+const flags = paving("#b9b2a0", ["#a29a86","#cdc6b4","#7f8458"], "#5f6140", [128,128], .42);      /* about 60 cm slabs */
+const mossConc = paving("#a3a188", ["#8a9040","#b4b19d","#7d7a63","#6f7a30","#9aa04a"], "#777560", [256,512], .25);   /* weathered concrete road */
+const dirtyConc = paving("#8f897a", ["#6a6152","#b0ab99","#514a3c","#7b7f4a"], "#6a6557", null, .4);
+const rough = paving("#57513f", ["#6d675a","#3f3a2c","#7a7668","#565d34","#8a8474"], "#3f3a2c", null, .5);
+const cobble = paving("#8b8a6a", ["#75764a","#a5a288","#6f7a30","#8d9438"], "#5c5f38", [64,32], .55);       /* laid brick / sett track */
+const rockM = mat(0x8b8d86, {flatShading:true}), moss = mat(0x6d7a4a, {flatShading:true});
+{ const P = SH.passage, [bx,bz,yaw,bw,bl] = P.frame, c = Math.cos(yaw), s = Math.sin(yaw), W_ = (x,y,z) => V3(bx+x*c+z*s, y, bz-x*s+z*c);
+  face([W_(-bw,P.floor,-bl+.5), W_(-bw-3.5,P.floor,-bl+.5), W_(-bw-3.5,P.floor,bl), W_(-bw,P.floor,bl)], rough);
+  const [a,b] = P.rail.map(p => V3(...p)), mid = a.clone().add(b).multiplyScalar(.5);
+  const rail = box(a.distanceTo(b), .19, .06, mat(0x857a66), mid.x, mid.y+.05, mid.z), ab = b.clone().sub(a); rail.rotation.set(0, Math.atan2(-ab.z, ab.x), Math.asin(ab.y/ab.length()), "YZX");
+  for (const p of P.posts) box(.36, p[1]-P.floor, .36, mat(0xc08a74), p[0], (p[1]+P.floor)/2, p[2], S, yaw);
+  /* Retaining walls, steps, boulders and concrete footings. Positions measured through the photo 23 and 9 cameras;
+     individual stones are placed by a seeded random, so they read right but are not stone-for-stone. */
+  const F = P.floor, slateM = [mat(0x77786f), mat(0x66685f), mat(0x8a897f), mat(0x6f7357)];
+  const stoneAt = (x,y,z,lx,ly,lz,m,turn=0) => box(lx,ly,lz,m, ...W_(x,y,z).toArray(), S, yaw+turn);
+  /* two levels, as photo 9: a raised paved sitting terrace with the table and chairs, and the lower rocky way past the door */
+  const UP = F+.75, tx0 = -bw-3.55, tx1 = -bw-1.6, tz0 = -3.75, tz1 = .2;                     /* starts at the steps (photo 26) */
+  stoneAt((tx0+tx1)/2, (F+UP-.04)/2, (tz0+tz1)/2, tx1-tx0, UP-.04-F, tz1-tz0, mat(0x6e685c));
+  face([W_(tx0,UP,tz0), W_(tx1,UP,tz0), W_(tx1,UP,tz1), W_(tx0,UP,tz1)], paving("#a5786a", ["#8f6457","#b88c7e","#7d6a55"], "#6a4c42", [170,170], .8));
+  { const teal = mat(0x5f6b66), at = (x,y,z) => W_(x,y,z).toArray();
+    cyl(.36,.05, teal, ...at(-5.95, UP+.72, -1.35)); cyl(.04,.72, iron, ...at(-5.95, UP+.36, -1.35));
+    for (const [x,z,r] of [[-5.45,-1.65,-.55],[-6.1,-.62,2.9]]) { const c = new THREE.Group(); c.position.copy(W_(x,UP,z)); c.rotation.y = yaw+r; S.add(c);
+      box(.46,.05,.44, white, 0,.43,0, c); box(.46,.42,.04, white, 0,.66,.22, c); for (const i of [-.19,.19]) for (const k of [-.18,.18]) box(.04,.43,.04, white, i,.21,k, c); } }
+  for (let i = 0; i < 90; i++) { const x = -bw-.6-rnd()*2.6, z = tz1+.2+rnd()*(bl-tz1-.8), r = add(new THREE.Mesh(new THREE.DodecahedronGeometry(.07+rnd()*rnd()*.3,0), mat([0x77776c,0x5f5d50,0x8a887c,0x656a45][i%4])));
+    if (x < -bw-1.9 || i%3 === 0) r.position.copy(W_(x,F,z)); else r.position.copy(W_(-bw-2.6-rnd()*.8,F,z)); r.scale.y = .4; r.rotation.set(rnd(),rnd()*3,rnd()); }
+  function dryWall(x0,z0,x1,z1,topAt) {          /* courses of thin slate from the floor up */
+    const len = Math.hypot(x1-x0,z1-z0), ux = (x1-x0)/len, uz = (z1-z0)/len, turn = Math.atan2(ux,uz);
+    let y = F;
+    for (let row = 0; y < F+3; row++) { const hh = .09+rnd()*.07;
+      for (let d = rnd()*.3; d < len; ) { const l = .25+rnd()*.45, x = x0+ux*(d+l/2), z = z0+uz*(d+l/2);
+        if (y+hh <= topAt(x,z)) stoneAt(x+(rnd()-.5)*.07, y+hh/2, z, .34, hh*.92, l*.95, slateM[rnd()*4|0], turn);
+        d += l; }
+      y += hh; } }
+  const bankX = -bw-3.55, topOf = (x,z) => { const w = W_(x-1.3,0,z), low = Math.max(0, 1-Math.max(0, Math.abs(z+.5)-2.5));   /* low beside the patio, as photo 9 shows */
+    return Math.min(F+1.9 - .85*low, Math.max(F+.9, height(w.x,w.z))); };
+  dryWall(bankX, -bl+1.5, bankX, bl-.1, topOf);
+  for (let z = -bl+1.5; z < bl-.2; z += 1) {      /* bank behind the wall, up to the natural ground */
+    const z2 = Math.min(z+1, bl-.1), e = q => { const w = W_(bankX-1.3,0,q); return height(w.x,w.z); };
+    face([W_(bankX-.1,topOf(bankX,z),z), W_(bankX-1.3,e(z),z), W_(bankX-1.3,e(z2),z2), W_(bankX-.1,topOf(bankX,z2),z2)], turf); }
+  dryWall(-bw+.55, bl+1.4, bw-.4, bl+1.9, () => F+.55);                 /* low kerb wall below the south bank */
+  /* the narrow, steep flight up to the chalet lawn */
+  const s0 = [-bw, F, bl+.87], s1 = [-bw-1.65, 1.68, bl+2.34], n = 10, run = Math.hypot(s1[0]-s0[0], s1[2]-s0[2]), turn = Math.atan2(s1[0]-s0[0], s1[2]-s0[2]);
+  for (let i = 0; i < n; i++) { const k = (i+.5)/n, x = s0[0]+(s1[0]-s0[0])*k, z = s0[2]+(s1[2]-s0[2])*k, top = s0[1]+(s1[1]-s0[1])*(i+1)/n;
+    stoneAt(x, (F+top-.07)/2, z, .9, top-.07-F, run/n+.02, mat(0x55574f), turn);
+    stoneAt(x, top-.035, z, .95, .07, run/n+.08, mat(i%3 ? 0x8d8c82 : 0x9a8878), turn); }
+  /* the big boulders beside the steps */
+  for (const [x,y,z,r,sy] of [[-bw-2.0,.5,bl-.2,.8,.9],[-bw-2.7,.3,bl-.9,.65,.8],[-bw-1.5,.15,bl-.75,.45,.7],[-bw-2.3,.95,bl+.55,.55,.7]]) {
+    const k = add(new THREE.Mesh(new THREE.DodecahedronGeometry(r), rockM)); k.position.copy(W_(x,F+y,z)); k.scale.y = sy; k.rotation.set(rnd(), rnd()*3, rnd()*.5); }
+  /* two weathered concrete tanks against the barn's back wall, either side of nothing but moss (photo 26) */
+  { const old = paving("#aaa794", ["#6f6c5a","#c4c1b0","#4f5040","#7b7f4a","#8d8878"], "#8d8a7c", null, 1);
+    for (const [z0,z1,x,top] of [[-bl+.05,-5.15,-bw-.21,1.5],[-4.95,.6,-bw-.12,1.42]]) stoneAt(x, (F+top)/2, (z0+z1)/2, .4, top-F, z1-z0, old);
+    for (const z of [-6.75,-5.55]) for (let i = 0; i < 4; i++) stoneAt(-bw-.42, 1.22+i*.035, z, .02, .018, .24, dark); }
+  const n0 = S.children.length;                                   /* parts photo 9 does not show from where it stands */
+  /* drain pipes and the small back window (photo 26) */
+  { const grey = mat(0x9ba09c), pipe = (a,b,r,m) => { const A = W_(...a), B = W_(...b), d = B.clone().sub(A), c_ = cyl(r, d.length(), m, ...A.clone().add(B).multiplyScalar(.5).toArray()); c_.quaternion.setFromUnitVectors(V3(0,1,0), d.normalize()); };
+    pipe([-bw-.1,1.68,-4.07], [-bw-.1,3.62,-4.07], .055, white); pipe([-bw-.1,1.68,-4.07], [-bw-.4,1.5,-3.5], .055, white); pipe([-bw-.4,1.5,-3.5], [-bw-.4,F,-3.5], .055, white);
+    pipe([-bw-.14,F,-2.2], [-bw-.14,4.05,-2.2], .065, grey);
+    stoneAt(-bw-.03, 1.8, -5.33, .08, .5, .74, mat(0x8a8d84)); stoneAt(-bw-.08, 1.8, -5.33, .02, .38, .62, dark); stoneAt(-bw-.1, 1.8, -5.33, .02, .38, .04, grey); }
+  behindParts.push(...S.children.slice(n0));
+  /* stone pier with red brick quoins at the doorway end */
+  { const red = [mat(0x9c5440), mat(0xa8684e), mat(0x8d8474)];
+    stoneAt(-bw+.22, F+.8, -8.13, .42, 1.6, .46, stone);
+    for (let i = 0; i < 17; i++) stoneAt(-bw+.01, F+.05+i*.095, -8.2+(i%2)*.04, .04, .075, .22, red[i%5 === 4 ? 2 : i%2]);
+    stoneAt(-bw-.03, F+.55, -7.82, .02, .22, .1, mat(0xc0261e)); }
+  /* paved walk, and the steps with grey handrails up to the terrace (photo 26) */
+  { face([W_(-bw-3.5,F+.02,-bl-.9), W_(-bw-.85,F+.02,-bl-.9), W_(-bw-.85,F+.02,-3.75), W_(-bw-3.5,F+.02,-3.75)], paving("#9d8a7c", ["#8a6a5c","#b3a596","#6f6a52"], "#5f5446", [170,170], .8));
+    face([W_(-bw-1.6,F+.02,-3.75), W_(-bw-.85,F+.02,-3.75), W_(-bw-.85,F+.02,.6), W_(-bw-1.6,F+.02,.6)], paving("#9d8a7c", ["#8a6a5c","#b3a596","#6f6a52"], "#5f5446", [170,170], .8));
+    const step = mat(0x8d8c82), rail = mat(0xa9aeb0), n1 = S.children.length;
+    for (let i = 0; i < 4; i++) { const top = F+(i+1)*.19, x = -bw-.95-i*.24; stoneAt(x-.12, (F+top)/2, -3.0, .24, top-F, 1.5, mat(0x6e6a5e)); stoneAt(x-.12, top, -3.0, .28, .05, 1.55, step); }
+    for (const z of [-3.75,-2.25]) { const A = W_(-bw-.95,F+.95,z), B = W_(-bw-1.95,F+1.75,z);
+      for (const [x,y] of [[-bw-.95,F],[-bw-1.95,F+.8]]) cyl(.025,.95, rail, ...W_(x,y+.47,z).toArray());
+      const d = B.clone().sub(A), c_ = cyl(.028, d.length(), rail, ...A.clone().add(B).multiplyScalar(.5).toArray()); c_.quaternion.setFromUnitVectors(V3(0,1,0), d.normalize()); }
+    behindParts.push(...S.children.slice(n1)); } }
+
+/* low blockwork wall holding the bank beside the chalet's lean-to (measured through the photo 16 camera) */
+{ const a = [-6.0, 13.25], b = [-7.75, 10.05], len = Math.hypot(b[0]-a[0], b[1]-a[1]), turn = Math.atan2(b[0]-a[0], b[1]-a[1]);
+  for (let row = 0; row < 3; row++) for (let d = (row%2)*.22; d < len-.2; d += .45) { const k = (d+.22)/len;
+    box(.22, .19, .43, mat(row%2 ? 0xa6a49c : 0x96948d), a[0]+(b[0]-a[0])*k, 3.88+.1+row*.2, a[1]+(b[1]-a[1])*k, S, turn); } }
+const mossy = (() => { const cv = document.createElement("canvas"); cv.width = cv.height = 256; const g = cv.getContext("2d");
+  g.fillStyle = "#77764a"; g.fillRect(0,0,256,256);
+  const cols = ["#8d9438","#a0a63c","#6d7436","#7d6e50","#8b7b5c","#5e6136","#96855f"];
+  for (let i = 0; i < 2600; i++) { g.fillStyle = cols[rnd()*cols.length|0]; g.globalAlpha = .55; g.beginPath(); g.arc(rnd()*256, rnd()*256, 1+rnd()*(i < 90 ? 22 : 5), 0, 7); g.fill(); }
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace; t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(.22,.22); return mat(t); })();
+const patches = [], outlines = [];                                  /* ground coverings, drawn plain in the overview */
+// paths: draped ribbons along the routes seen in the aerial and photos
+function path(pts, w, col) {
+  const c = new THREE.CatmullRomCurve3(pts.map(([e,s]) => V3(X(e),0,Z(s)))), n = 120, P = [], I = [];
+  for (let i = 0; i <= n; i++) { const p = c.getPoint(i/n), t = c.getTangent(i/n), sx = -t.z*w/2, sz = t.x*w/2;
+    for (const k of [1,-1]) P.push(p.x+sx*k, height(p.x+sx*k, p.z+sz*k)+.12, p.z+sz*k*1); if (i < n) { const a = i*2; I.push(a,a+1,a+2, a+1,a+3,a+2); } }
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(P,3)); g.setIndex(I); g.computeVertexNormals();
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(P.filter((_,k) => k%3 !== 1), 2));
+  const m = add(new THREE.Mesh(g, col.isMaterial ? col : mat(col))); m.castShadow = false; patches.push(m);
+}
+path([[101,78],[109,80],[115,87],[118.3,93]], 2.2, 0x77756d);               // lane along the barn's east side
+// telegraph poles and wire (positions solved from the photos)
+const poleParts = [];
+{ const [x,z,ph] = SH.pole, y = height(x,z); poleParts.push(cyl(.14, ph, mat(0x8a7f5e), x, y+ph/2, z));
+  const wire = new THREE.Line(new THREE.BufferGeometry().setFromPoints([V3(x,y+ph-.2,z), V3(...SH.chimney)]), new THREE.LineBasicMaterial({color:0x333333})); S.add(wire); poleParts.push(wire);
+  const x2 = 4.31, z2 = -11.25;   /* located from photos 40 and 26 */ cyl(.13, 8, mat(0x8a7f5e), x2, height(x2,z2)+4, z2);
+  { const d = V3(6.68-x2, 0, -17.135-z2).normalize(), sg = box(.22,.3,.02, mat(0xf2c21b, {emissive:0x3a2e00}), x2+d.x*.15, height(x2,z2)+4, z2+d.z*.15);   /* yellow warning plate, facing the photo 40 camera */
+    sg.rotation.y = Math.atan2(d.x, d.z); } }
+// caravan
+const van = new THREE.Group(); { const [x,z,yaw] = SH.van; van.position.set(x, height(x,z), z); van.rotation.y = yaw; S.add(van); }
+const cream = mat(0xe8e6da);
+box(2.0,1.6,4.1, cream, 0, 1.35, 0, van);
+for (const s of [1,-1]) { const e = add(new THREE.Mesh(new THREE.CylinderGeometry(.35,.35,2.0,16), cream), van); e.rotation.z = Math.PI/2; e.position.set(0,1.8,s*2.0);
+  const w = add(new THREE.Mesh(new THREE.CylinderGeometry(.32,.32,.22,16), dark), van); w.rotation.z = Math.PI/2; w.position.set(s*.95,.32,.2); }
+box(.6,.1,.6, white, 0, 2.2, -.4, van); box(.1,.1,1.2, iron, 0, .55, 2.9, van);
+for (let i = 0; i < 7; i++) { const l = add(new THREE.Mesh(new THREE.CylinderGeometry(.14,.17,1.6+rnd(),8), wood), van); l.position.set(1.7+rnd()*.5, .2+rnd()*.3, -1.5+rnd()*2); l.rotation.set(Math.PI/2, 0, rnd()-.5); }
+// gate, pillars and iron fence on the lane
+const gt = new THREE.Group(); { const x = -41.45, z = -9.5; gt.position.set(x, height(x,z), z); gt.rotation.y = Math.atan2(.86,.51); /* placed from Street View */ S.add(gt); }
+// local +x runs along the lane
+const ivy = mat(0x41582f, {flatShading:true});
+for (const x of [-1.75,1.75]) { box(.55,1.7,.55, stone, x, .85, 0, gt); box(.7,.14,.7, rockM, x, 1.77, 0, gt);
+  for (let i = 0; i < 9; i++) { const b = add(new THREE.Mesh(new THREE.IcosahedronGeometry(.14+rnd()*.14), ivy), gt); b.position.set(x+(rnd()-.5)*.6, .4+rnd()*1.3, (rnd()-.5)*.65); } }
+const rust = mat(0x6a5446);
+for (const s of [-1,1]) { for (let i = 0; i <= 13; i++) cyl(.011, 1.25, rust, s*(.05+i*.11), .72, 0, gt);
+  box(1.46,.035,.03, rust, s*.75, .2, 0, gt); box(1.46,.035,.03, rust, s*.75, 1.2, 0, gt);
+  const d = box(1.75,.028,.025, rust, s*.75, .7, 0, gt); d.rotation.z = -s*.6;
+}
+/* front fence: a splay. Gate at the point, set back; an arm curves out from each pillar to the road.
+   Arm points are read off the Street View shot by projecting the fence foot onto the ground. */
+/* Everything below is measured off the Street View shot through its camera (ground positions). */
+const along = (pts, step, fn) => { const c = new THREE.CatmullRomCurve3(pts.map(([x,z]) => V3(x,0,z))), n = Math.round(c.getLength()/step);
+  for (let i = 0; i <= n; i++) { const p = c.getPointAt(i/n); fn(p.x, height(p.x,p.z), p.z, i); } };
+const bars = (pts, step, hBar, rails, level) => { const lines = rails.map(() => []);
+  const foot = y => level ?? y;                       /* level: keep the rail at apron height where the laser ground drops away */
+  along(pts, step, (x,y,z) => cyl(.013, hBar, rust, x, foot(y)+hBar/2, z));
+  along(pts, .3, (x,y,z) => rails.forEach((r,k) => lines[k].push(V3(x,foot(y)+r,z))));
+  for (const l of lines) add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(l), l.length*3, .02, 5), rust)); };
+bars([[-40.45,-10.6],[-41.3,-12.8],[-42.09,-14.98],[-42.65,-15.9]], .22, 1.05, [.2,1.02], 9.89);   /* left arm: old rail, its end lines up with the bars seen in Street View */
+bars([[-42.4,-7.6],[-44.1,-6.3],[-46.2,-4.5],[-47.6,-2.8]], 1.15, 1.15, [.55,1.12]);   /* right arm: open two-rail fence */
+
+for (let i = 0; i < 9; i++) { const x = -43.6+rnd()*1.2, z = -2.4+rnd()*2, l = add(new THREE.Mesh(new THREE.CylinderGeometry(.13,.16,.9+rnd(),8), wood));   /* logs behind the fence */
+  l.position.set(x, height(x,z)+.15+rnd()*.5, z); l.rotation.set(Math.PI/2, 0, rnd()*2-1); }
+
+
+const sheet = (pts, m, lift_) => { const flat = pts.map(([x,z]) => new THREE.Vector2(x,z)), P = [], U = [];   /* one mesh per patch: thousands of small ones crashed the graphics */
+  const split = (p,q,r,d) => { if (!d) { for (const v of [p,q,r]) { P.push(v.x, height(v.x,v.y)+lift_, v.y); U.push(v.x, v.y); } return; }
+    const pq = p.clone().lerp(q,.5), qr = q.clone().lerp(r,.5), rp = r.clone().lerp(p,.5);
+    split(p,pq,rp,d-1); split(pq,q,qr,d-1); split(rp,qr,r,d-1); split(pq,qr,rp,d-1); };
+  for (const [i,j,k] of THREE.ShapeUtils.triangulateShape(flat, [])) split(flat[i], flat[j], flat[k], 4);
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(P,3)); g.setAttribute("uv", new THREE.Float32BufferAttribute(U,2)); g.computeVertexNormals();
+  const o = add(new THREE.Mesh(g, m), S); o.castShadow = false; patches.push(o); };
+/* --- details seen looking out through the gate (listing photo 33, measured through its camera) --- */
+bars([[-42.4,-7.6],[-44.1,-6.3],[-46.2,-4.5],[-47.6,-2.8]], .24, 1.1, []);          /* upright bars on the two-rail fence */
+for (const x of [-40.45,-42.4]) { const z = x > -41 ? -10.6 : -7.55, y = height(x,z);   /* ivy smothering both pillars */
+  for (let i = 0; i < 170; i++) { const a = rnd()*6.283, b = add(new THREE.Mesh(new THREE.IcosahedronGeometry(.05+rnd()*.07,0), [mat(0x3f5a2b),mat(0x4f7034),mat(0x63833c)][i%3]));
+    b.position.set(x+Math.cos(a)*(.3+rnd()*.08), y+.05+rnd()*1.6, z+Math.sin(a)*(.3+rnd()*.08)); b.rotation.set(rnd()*3,rnd()*3,0); } }
+/* dry-stone wall across the road, wire fence on top */
+for (let t = -5; t < 15; t += 1.5) { const x = -49.6-.31*t, z = -14.77+.95*t; cyl(.03, 1.0, wood, x, height(x,z)+1.4, z); }
+for (const up of [1.35,1.65,1.85]) { const pts = []; for (let t = -5; t <= 15; t += 1) { const x = -49.6-.31*t, z = -14.77+.95*t; pts.push(V3(x, height(x,z)+up, z)); }
+  S.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({color:0x555555}))); }
+/* mossy hardstanding inside the gate, and the cut logs beside it */
+sheet([[-40.5,-10.7],[-42.4,-7.8],[-40.0,-3.6],[-35.6,-2.4],[-32.8,-4.8],[-34.8,-8.6],[-37.6,-11.2]], mossConc, .15);
+for (let i = 0; i < 7; i++) { const x = -39.8+(i%3)*.12, z = -12.9+(i%4)*.36, l = add(new THREE.Mesh(new THREE.CylinderGeometry(.17,.17,.75,10), wood));
+  l.position.set(x, height(x,z)+.18+(i>3?.3:0), z); l.rotation.set(Math.PI/2, 0, 1.0+rnd()*.3); }
+S.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([V3(-54.0,19.2,-4.4), V3(-48.7,16.2,-20.0)]), new THREE.LineBasicMaterial({color:0x333333})));
+
+/* the concrete apron running up to the gate */
+sheet([[-40.6,-10.6],[-42.4,-11.9],[-44.2,-14.35],[-45.05,-13.4],[-46.5,-9],[-47.0,-6.5],[-46.2,-4.6],[-44.1,-6.4],[-42.4,-7.9]], concrete, .17);
+
+/* slate name sign by the right-hand pillar */
+{ const cv = document.createElement("canvas"); cv.width = 256; cv.height = 96; const g = cv.getContext("2d");
+  g.fillStyle = "#34383d"; g.fillRect(0,0,256,96); g.fillStyle = "#e8e6df"; g.font = "30px Georgia"; g.textAlign = "center"; g.fillText("The Anchorage", 128, 58);
+  const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+  const x = -42.8, z = -7.35, m = box(.55,.22,.04, mat(t), x, height(x,z)+.5, z); m.rotation.y = Math.atan2(-.8,-.6); }
+
+/* ---------- concrete and paving: outlines traced from photos 16, 36 and 24 (model/concrete.json) ---------- */
+{ const edge = (pts, lift_) => { const v = [];
+    pts.forEach((a,i) => { const b = pts[(i+1)%pts.length]; for (let k = 0; k <= 12; k++) { const x = a[0]+(b[0]-a[0])*k/12, z = a[1]+(b[1]-a[1])*k/12; v.push(V3(x, height(x,z)+lift_+.02, z)); } });
+    const l = new THREE.Line(new THREE.BufferGeometry().setFromPoints(v), new THREE.LineBasicMaterial({color:0x55533f})); S.add(l); outlines.push(l); };
+  for (const [name, m, up] of [["road",mossConc,.18],["past",mossConc,.15],["middle",dirtyConc,.19],["fill",dirtyConc,.165],["yard",concrete,.2],["slab2",concrete,.21],["pathW",mossConc,.21],["pathE",mossConc,.19],["patio",flags,.23],["step",flags,.3],["path",flags,.24],["trackR",cobble,.19],["trackL",cobble,.19],["top",cobble,.2]]) {
+    sheet(C_[name], m, up); edge(C_[name], up); } }
+
+/* the old tarmac around the barn's north end, mossing over (traced from photo 40, model/tarmac.json) */
+sheet([[19.88, -2.65], [18.84, -0.44], [17.29, 0.17], [11.92, -7.01], [8.71, -10.91], [7.15, -12.28], [5.94, -11.48], [4.11, -11.2], [2.9, -11.83], [2.67, -13.12], [3.3, -13.76], [5.88, -13.67], [8.72, -13.61], [14.31, -8.32]], paving("#77756b", ["#5f5e56","#8d8b7f","#6f7a3a","#8a8f42","#676558","#7d6e50"], "#55544c", null, .35), .16);
+
+/* two courses of concrete blocks holding back the bank on the right of the yard (photo 16) */
+{ const C2 = C_.kerb, ux = C2[1][0]-C2[0][0], uz = C2[1][1]-C2[0][1], len = Math.hypot(ux,uz), ry = -Math.atan2(uz,ux);
+  for (let row = 0; row < 2; row++) for (let t = -.1 + row*.22; t < len+1.6; t += .45) { const x = C2[0][0]+ux/len*t, z = C2[0][1]+uz/len*t;
+    box(.43, .19, .16, mat([0xb9b7aa,0xa9a89a,0xc4c2b6][rnd()*3|0]), x, 3.9+.2+row*.2, z, S, ry); } }
+
+/* iron-ended slatted bench on the bank beside the patio (photo 29) */
+{ const g = new THREE.Group(); const x = 7.45, z = 25.55; g.position.set(x, height(x,z), z); g.rotation.y = 2.18; S.add(g);
+  const slat = mat(0x9a7b55), cast = mat(0x25221f);
+  for (let i = 0; i < 4; i++) box(1.5, .035, .09, slat, 0, .46, .02+i*.11, g);
+  for (let i = 0; i < 4; i++) box(1.5, .09, .03, slat, 0, .62+i*.1, -.2-i*.035, g).rotation.x = -.25;
+  for (const s of [-.7,.7]) { box(.05, .46, .5, cast, s, .23, .1, g); box(.05, .62, .05, cast, s, .76, -.22, g).rotation.x = -.25; box(.05, .05, .44, cast, s, .64, .04, g); } }
+/* the iron balustrade with a timber handrail down the patio's east edge (photo 29) */
+bars([[11.2,25.7],[9.1,22.1]], .24, 1.0, [.35,.98]);
+{ const a = V3(11.2,0,25.7), b = V3(9.1,0,22.1), m = a.clone().lerp(b,.5), l = a.distanceTo(b), r = box(.07, .05, l, wood, m.x, height(m.x,m.z)+1.03, m.z); r.rotation.y = Math.atan2(b.x-a.x, b.z-a.z); }
+/* a 6 ft stone wall across the end of the passage by photo 22, running from the barn's end wall into the bank */
+{ const f = [.829,-.559], r = [.559,.829], at = (a,l) => [11.4+f[0]*a+r[0]*l, 3.7+f[1]*a+r[1]*l], p = at(7.9,-1.7), q = at(7.9,3.8), m = [(p[0]+q[0])/2, (p[1]+q[1])/2], len = Math.hypot(q[0]-p[0], q[1]-p[1]);
+  let lo = 1e9; for (let k = 0; k <= 8; k++) lo = Math.min(lo, height(p[0]+(q[0]-p[0])*k/8, p[1]+(q[1]-p[1])*k/8));
+  const top = height(11.4,3.7)+2.0, w = box(len, top-lo+.6, .55, stone, m[0], (top+lo-.6)/2, m[1]); w.rotation.y = Math.atan2(-(q[1]-p[1]), q[0]-p[0]); }
+/* translucent corrugated sheeting running back along the cottage's west wall over the block shed (photo 30) */
+{ const a = V3(-2.9,6.0,13.9), b = V3(.3,6.0,18.7), a2 = V3(-4.8,5.6,15.2), b2 = V3(-1.6,5.6,20.0), n = 22, at = (u,v,k) => u.clone().lerp(v,k);
+  face([a, b, b2, a2], mats.plastic, S);
+  /* block walls under it: along the outer edge, across the end and down the inner side */
+  face([V3(-4.8,3.6,15.2), V3(-1.6,3.6,20.0), V3(-1.6,5.6,20.0), V3(-4.8,5.6,15.2)], mats.block, S);
+  face([V3(-1.6,3.6,20.0), V3(.3,3.6,18.7), V3(.3,6.0,18.7), V3(-1.6,5.6,20.0)], mats.block, S); }
+/* timber lean-to frame off the cottage's gable wall (placed from photos 16 and 0) */
+{ const timber = mat(0xb3a58a), dim = mat(0x8a7a60);
+  const beam = (a, b, w, d, m=timber) => { const v = b.clone().sub(a), l = box(w, v.length(), d, m, 0,0,0); l.position.copy(a).addScaledVector(v,.5); l.quaternion.setFromUnitVectors(V3(0,1,0), v.normalize()); };
+  const out = V3(.864,0,-.504), along = V3(.504,0,.864), W0 = V3(2.56,6.3,12.07), P0 = V3(5.25,5.6,10.5);
+  for (const k of [0, 1.0]) { const w = W0.clone().addScaledVector(along,k), t = P0.clone().addScaledVector(along,k), y = Math.min(height(t.x,t.z), 3.5);
+    beam(w, t.clone().addScaledVector(out,.45), .07, .11);                              /* rafter */
+    beam(V3(t.x,y,t.z), t, .09, .09);                                                   /* post */
+    beam(t.clone().add(V3(0,-.08,0)), V3(t.x,y,t.z).addScaledVector(out,-1.15), .07, .07); }   /* brace */
+  for (const s of [.1, 1.2, 2.1, 3.1, 3.55]) { const q = W0.clone().addScaledVector(out,s).add(V3(0,.08,0)); beam(q.clone().addScaledVector(along,-.12), q.clone().addScaledVector(along,1.12), .1, .04); }
+  for (let i = 0; i < 6; i++) { const q = P0.clone().addScaledVector(out,.12+(i%2)*.04).addScaledVector(along,i*.17); beam(V3(q.x,3.2,q.z), V3(q.x,4.35+rnd()*.2,q.z), .12, .03, dim); }  /* loose boards */
+}
+
+/* rough stone bank where the ground steps down beside the conservatory */
+{ const [cx,cz,yaw] = C_.frame[0], c = Math.cos(yaw), s = Math.sin(yaw), at = (a,b) => [cx+a*c+b*s, cz-a*s+b*c];
+  for (let i = 0; i < 46; i++) { const [x,z] = at(2.3+rnd()*.55, 4.5+rnd()*3.1), y = 3.3+rnd()*rnd()*.75;
+    const r = add(new THREE.Mesh(new THREE.DodecahedronGeometry(.16+rnd()*.18, 0), mat([0x8a877b,0x6f7062,0x9a9484][i%3]))); r.position.set(x,y,z); r.rotation.set(rnd()*3,rnd()*3,rnd()*3); r.scale.y = .7; } }
+
+/* south end of the barn (photo 23): the muddy trench under the window, the stone stub and iron gate, the house beyond */
+{ const P = SH.passage, [bx,bz,yaw,bw,bl] = P.frame, c = Math.cos(yaw), s = Math.sin(yaw), W_ = (x,z) => V3(bx+x*c+z*s, P.floor-.02, bz-x*s+z*c);
+  face([W_(-bw-2.6,bl), W_(bw+.4,bl), W_(bw+.4,bl+1.9), W_(-bw-2.6,bl+1.9)], mat(0x4d4739));
+  for (let i = 0; i < 70; i++) { const y = rnd()*rnd()*1.0, r = add(new THREE.Mesh(new THREE.DodecahedronGeometry(.11+rnd()*.14,0), mat([0x8d8a7d,0x74756a,0x9b9686][i%3])));
+    r.position.set(16.65+(rnd()-.5)*(.9-y*.5), P.floor+.1+y, .3+(rnd()-.5)*(.8-y*.4)); r.rotation.set(rnd()*3,rnd()*3,rnd()*3); r.scale.y = .65; }
+  const rusty = mat(0x6e3b32), dark = mat(0x3c4038), dir = V3(.84,0,-.54);
+  box(.09, 1.9, .09, rusty, 17.3, .75, .54);
+  /* the railing carries on until it meets the stone wall (photo 40) */
+  for (let i = 0; i < 18; i++) { const q = V3(17.45,0,.45).addScaledVector(dir, i*.17); cyl(.012, 1.55, dark, q.x, .65, q.z); }
+  for (const y of [.15,.75,1.35]) { const q = V3(17.45,y,.45).addScaledVector(dir, 1.47); box(2.95,.035,.025, dark, q.x, y, q.z, S, .57); }
+  { const q = V3(17.45,0,.45).addScaledVector(dir, 1.6); cyl(.035, 1.75, dark, q.x, .7, q.z); }
+  /* low dry-stone wall it runs into */
+  const end = V3(17.45,0,.45).addScaledVector(dir, 3.05), on = V3(-.45,0,-.89);   /* turns back towards the camera, nearly square to the railing */
+  for (let t = -6; t < 5.5; t += .3)   /* and on into the distance past the railing */ for (let row = 0; row < 7; row++) { const q = end.clone().addScaledVector(on, t+(row%2)*.14+(rnd()-.5)*.06);
+    box(.42, .14+rnd()*.04, .32, mat([0x77786f,0x8a897f,0x66685f,0x6f7357][rnd()*4|0]), q.x, Math.min(.35, height(q.x,q.z))+.07+row*.16, q.z, S, Math.atan2(-on.z, on.x)); } }
+
+
+/* barn front details (measured through the photo 9 camera, model/view9.json) */
+{ const tube = (a,b,r,m) => { const v = V3(...b).sub(V3(...a)), c = cyl(r, v.length(), m, 0,0,0); c.position.set(...a).addScaledVector(v,.5); c.quaternion.setFromUnitVectors(V3(0,1,0), v.normalize()); };
+  const D9 = {"vent": [[5.4, 2.15, -6.25], [5.93, 2.13, -5.59], [5.93, 1.97, -5.59], [5.4, 1.98, -6.25]], "pipe": [[9.36, 3.49, -1.22], [9.4, 1.37, -1.17], [9.78, 1.23, -0.7], [9.76, -0.41, -0.72]], "chairs": [[5.36, 0.1, -2.97], [5.44, 0.1, -2.25], [5.14, 0.1, -1.73]], "table": [5.15, 0.55, -2.39], "rail": [[3.09, 1.53, -3.0], [3.35, 1.78, -2.04]], "sky": [[6.88, 4.83, -7.52], [7.78, 5.37, -7.89], [7.38, 4.66, -6.35], [6.4, 4.13, -6.1], [6.03, 4.25, -6.95]]};
+  face(D9.vent.map(p => V3(...p)), mat(0xa8553a));
+  D9.pipe.slice(1).forEach((p,i) => tube(D9.pipe[i], p, .045, white));
+  tube(D9.rail[0], D9.rail[1], .035, mat(0xb9bec2, {emissive:0x2a2c2e}));
+  const s = D9.sky.map(p => V3(...p)); face(s, mat(0xdfe2e0));
+  const c = s.reduce((a,p) => a.add(p), V3()).divideScalar(s.length);
+  face(s.map(p => p.clone().lerp(c,.22).add(V3(0,.02,0))), mat(0x93a8b8, {emissive:0x2c3a44}));
+  for (const [x,z,r] of [[4.3,.9,.75],[3.7,1.7,.55],[4.9,2.0,.5]]) { const k = add(new THREE.Mesh(new THREE.DodecahedronGeometry(r), rockM)); k.position.set(x, .35, z); k.scale.y = .8; k.rotation.set(rnd(), rnd()*3, rnd()*.5); } }
+
+// neighbours: outlines picked on the aerial, heights from the LiDAR (model/neighbours.json)
+const nbRoof = slate, nbWalls = [stone, mat(0xd8d2c0), stone, mat(0xcbc6b6)], nbTrim = mat(0x2d3338), nbWhite = mat(0xeeeeea);
+const neighbours = [];
+/* a stone outbuilding beyond the barn's north end, seen through the doorway in photo 26 (placed by eye) */
+{ const x = 14.2, z = -17.1, g = new THREE.Group(); g.position.set(x, height(x,z), z); g.rotation.y = -1.09; S.add(g);
+  box(4.6, 3.3, .9, stone, 0, 1.55, 0, g); box(4.9, .2, 1.2, slate, 0, 3.25, 0, g); neighbours.push(g); }
+const NB = await (await fetch("model/neighbours.json", {cache:"no-store"})).json();
+for (const [bi, {q,eave,top,base}] of NB.buildings.entries()) { const nbWall = nbWalls[bi % nbWalls.length];
+  const g = new THREE.Group(); S.add(g); neighbours.push(g);
+  const len = (a,b) => Math.hypot(a[0]-b[0], a[1]-b[1]), c = len(q[0],q[1]) > len(q[1],q[2]) ? [q[1],q[2],q[3],q[0]] : q;   /* c0-c1 and c2-c3 are the gable ends */
+  const hs = c.map(p => height(...p)), y0 = base ? base - 165 : Math.max(...hs), low = Math.min(...hs)-.3, at = (p,y) => V3(p[0], y0+y, p[1]), m = (a,b) => [(a[0]+b[0])/2, (a[1]+b[1])/2];
+  const r0 = m(c[0],c[1]), r1 = m(c[2],c[3]);
+  for (let i = 0; i < 4; i++) { const a = c[i], b = c[(i+1)%4]; face([at(a,low-y0), at(b,low-y0), at(b,eave), at(a,eave)], nbWall, g); }
+  face([at(c[0],eave), at(c[1],eave), at(r0,top)], nbWall, g); face([at(c[2],eave), at(c[3],eave), at(r1,top)], nbWall, g);
+  face([at(c[1],eave), at(c[2],eave), at(r1,top), at(r0,top)], nbRoof, g); face([at(c[3],eave), at(c[0],eave), at(r0,top), at(r1,top)], nbRoof, g);
+  /* windows, a door and chimneys, so they read as houses rather than blocks */
+  const up = (a,b,k,y,w_,h_,m_,out) => { const dx = b[0]-a[0], dz = b[1]-a[1], l = Math.hypot(dx,dz), nx = dz/l, nz = -dx/l, s = out*(((a[0]+b[0])/2 - (r0[0]+r1[0])/2)*nx + ((a[1]+b[1])/2 - (r0[1]+r1[1])/2)*nz > 0 ? 1 : -1);
+    const px = a[0]+dx*k, pz = a[1]+dz*k, ux = dx/l*w_/2, uz = dz/l*w_/2, o = .04*s;
+    face([V3(px-ux+nx*o*s, y0+y, pz-uz+nz*o*s), V3(px+ux+nx*o*s, y0+y, pz+uz+nz*o*s), V3(px+ux+nx*o*s, y0+y+h_, pz+uz+nz*o*s), V3(px-ux+nx*o*s, y0+y+h_, pz-uz+nz*o*s)], m_, g, [[0,0],[1,0],[1,1],[0,1]]); };
+  const lowY = Math.max(0, low-y0), storeys = eave > 4.6 ? 2 : 1;
+  for (const [a,b] of [[c[1],c[2]],[c[3],c[0]]]) { const l = len(a,b), cols = Math.max(2, Math.round(l/3));
+    for (let i = 0; i < cols; i++) { const k = (i+.5)/cols;
+      for (let s = 0; s < storeys; s++) { const door = s === 0 && i === Math.floor(cols/2) && a === c[1];
+        up(a,b,k, lowY+.4+s*2.6, door ? .9 : 1.0, door ? 2.0 : 1.15, door ? nbTrim : nbTrim, 1);
+        if (!door) up(a,b,k, lowY+.34+s*2.6, 1.2, .08, nbWhite, 1); } } }
+  for (const [rp, sgn] of [[r0,1],[r1,-1]]) { const t = [(rp[0]*3 + (rp === r0 ? r1 : r0)[0])/4, (rp[1]*3 + (rp === r0 ? r1 : r0)[1])/4];
+    box(.7, 1.6, .7, nbWalls[1], t[0], y0+top+.1, t[1], g); box(.84, .12, .84, nbTrim, t[0], y0+top+.95, t[1], g); }
+}
+{ const yard = mat(0xb9b5a8), stone = [mat(0x72746d), mat(0x86877f), mat(0x60625a)], leaf = mat(0x4a6238);
+  for (const y of NB.yards) { sheet(y, yard, .09); }
+  for (const w of NB.walls) for (let k = 1; k < w.p.length; k++) { const a = w.p[k-1], b = w.p[k], l = Math.hypot(b[0]-a[0], b[1]-a[1]), n = Math.ceil(l/.7), turn = Math.atan2(b[0]-a[0], b[1]-a[1]), hedge = w.k === "hedge";
+    for (let i = 0; i < n; i++) { const f = (i+.5)/n, x = a[0]+(b[0]-a[0])*f, z = a[1]+(b[1]-a[1])*f, tall = hedge ? 1.4 : 1.05;
+      const o = add(new THREE.Mesh(new THREE.BoxGeometry(hedge ? .8 : .4, tall, l/n+.04), hedge ? leaf : stone[i%3]), S); o.position.set(x, height(x,z)+tall/2-.05, z); o.rotation.y = turn; neighbours.push(o); } } }
+const M = new THREE.Matrix4(), col = new THREE.Color();
+/* ---------- the country around: heights from the open AWS Terrain Tiles (terrarium), loaded when the page opens ---------- */
+const far = new THREE.Group(); S.add(far);
+const LAT0 = 53.177487, LON0 = -4.076402, GC = Math.cos(.029), GS = Math.sin(.029), ZM = 11;      /* world 0,0 in lat/lon; .029 rad = grid convergence */
+const tilePos = (x,z) => { const n = -z, lon = LON0 + (x*GC - n*GS)/66720, lat = LAT0 + (x*GS + n*GC)/111320, k = 256*2**ZM, r = lat*Math.PI/180;
+  return [(lon+180)/360*k, (1 - Math.log(Math.tan(r) + 1/Math.cos(r))/Math.PI)/2*k]; };
+const tiles = new Map();
+const loadTiles = async R_ => { const pts = [[-R_,-R_],[R_,-R_],[-R_,R_],[R_,R_]].map(p => tilePos(...p)), want = [];
+  const ix = pts.map(p => p[0]/256|0), iy = pts.map(p => p[1]/256|0);
+  for (let i = Math.min(...ix); i <= Math.max(...ix); i++) for (let j = Math.min(...iy); j <= Math.max(...iy); j++) want.push([i,j]);
+  await Promise.all(want.map(async ([i,j]) => { let im;
+    for (let go = 1;; go++) { try { im = new Image(); im.crossOrigin = "anonymous"; im.src = `https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${ZM}/${i}/${j}.png`; await im.decode(); break; }
+      catch (e) { if (go === 4) throw e; await new Promise(r => setTimeout(r, 800*go)); } }
+    const cv = document.createElement("canvas"); cv.width = cv.height = 256; const g = cv.getContext("2d", {willReadFrequently:true}); g.drawImage(im,0,0); tiles.set(i+","+j, g.getImageData(0,0,256,256).data); })); };
+const tileH = (x,z) => { const [px,py] = tilePos(x,z), at = (a,b) => { const d = tiles.get((a/256|0)+","+(b/256|0)); if (!d) return 0; const o = ((b%256)*256 + a%256)*4; return d[o]*256 + d[o+1] + d[o+2]/256 - 32768; };
+  const i = Math.floor(px-.5), j = Math.floor(py-.5), a = px-.5-i, b = py-.5-j;
+  return (at(i,j)*(1-a)*(1-b) + at(i+1,j)*a*(1-b) + at(i,j+1)*(1-a)*b + at(i+1,j+1)*a*b) - 165; };
+const BOX = [-99.5, 99.5, -94.5, 104.5];                                              /* the 1 m LiDAR square */
+const anyH = (x,z) => { if (!tiles.size) return height(x,z); const cx = Math.min(BOX[1], Math.max(BOX[0], x)), cz = Math.min(BOX[3], Math.max(BOX[2], z)), d = Math.hypot(x-cx, z-cz);
+  if (!d) return height(x,z); const w = Math.max(0, 1-d/150); return tileH(x,z) + (height(cx,cz) - tileH(cx,cz))*w; };
+await loadTiles(16500).catch(e => console.warn("terrain tiles did not load", e));   /* before the roads, so they sit on the real ground */
+const RD = await (await fetch("model/roads.json", {cache:"no-store"})).json();       /* road and river lines: OpenStreetMap */
+const ribbon = (curve, w, m, lift_) => { const n = Math.ceil(curve.getLength()/2), P = [], U = [], I = [];
+  for (let i = 0; i <= n; i++) { const p = curve.getPointAt(i/n), t = curve.getTangentAt(i/n), l = Math.hypot(t.x,t.z), sx = -t.z/l*w/2, sz = t.x/l*w/2;
+    for (const k of [-1,0,1]) { const x = p.x+sx*k, z = p.z+sz*k, inside = x > BOX[0] && x < BOX[1] && z > BOX[2] && z < BOX[3];
+      P.push(x, anyH(x,z) + (inside ? lift_ : lift_+.7), z); U.push(x,z); }
+    if (i < n) { const a = i*3; for (const c of [a, a+1]) I.push(c,c+3,c+1, c+1,c+3,c+4); } }
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(P,3)); g.setAttribute("uv", new THREE.Float32BufferAttribute(U,2)); g.setIndex(I); g.computeVertexNormals();
+  const o = add(new THREE.Mesh(g, m)); o.castShadow = false; m.side = THREE.DoubleSide; return o; };
+const line = pts => new THREE.CatmullRomCurve3(pts.map(([x,z]) => V3(x,0,z)), false, "catmullrom", .2);
+/* the lane past the gate: mapped line, with the stretch by the gate as measured on Street View */
+const lane = line(lanePts), tarmac = () => mat(0x6b6d70);
+ribbon(lane, 4.2, tarmac(), .2);
+for (const w of RD.ways) if (w.k !== "lane") ribbon(line(w.p), {main:6.5, minor:4, water:7}[w.k], w.k === "water" ? mat(0x6f93ad) : tarmac(), w.k === "water" ? .1 : .18);
+/* the drive from the gate to the cottage porch (listing photos 33, 34 and 32): broad, cracked weathered concrete going green at the edges */
+{ const d = ribbon(line(drivePts), 3.4, mossConc, .16); patches.push(d);
+  const e = ribbon(line(spurPts), 2.6, mossConc, .16); patches.push(e); }
+/* drive up to the barn's north end */
+{ const d = ribbon(line(barnDrivePts), 3.6, mat(0x8a8880), .17); patches.push(d); }
+/* dry-stone walls along the lane: taller on the far side, low on the property side, open where the gate and railings are */
+{ const stones = [], n = Math.round(lane.getLength()/.42);
+  for (let i = 0; i <= n; i++) { const p = lane.getPointAt(i/n), t = lane.getTangentAt(i/n), l = Math.hypot(t.x,t.z); if (p.z > 120 || p.z < -125) continue;
+    for (const side of [-1,1]) { const x = p.x - t.z/l*2.45*side, z = p.z + t.x/l*2.45*side, mine = x > p.x;
+      if (mine && z > -27 && z < 4) continue;
+      for (let row = 0; row < (mine ? 4 : 6); row++) stones.push([x+(rnd()-.5)*.08, anyH(x,z)+.09+row*.15, z+(rnd()-.5)*.08, Math.atan2(t.x,t.z), .13+rnd()*.04]); } }
+  const w = new THREE.InstancedMesh(new THREE.BoxGeometry(1,1,1), new THREE.MeshLambertMaterial({color:0xffffff}), stones.length), m4 = new THREE.Matrix4(), q = new THREE.Quaternion(), c = new THREE.Color();
+  stones.forEach(([x,y,z,a,hh],i) => { w.setMatrixAt(i, m4.compose(V3(x,y,z), q.setFromAxisAngle(V3(0,1,0), a), V3(.36,hh,.45)));
+    w.setColorAt(i, c.setHex([0x6f716b,0x84857d,0x5d5f57,0x79806a][rnd()*4|0])); });
+  w.castShadow = false; S.add(w); }
+/* names for the immediate roads and neighbours (from OpenStreetMap; unnamed houses are just "Neighbour") */
+{ const label = (text, x, z, up, road) => { const cv = document.createElement("canvas"), g = cv.getContext("2d"), font = "600 34px system-ui"; g.font = font;
+    cv.width = Math.ceil(g.measureText(text).width)+32; cv.height = 52; g.font = font; g.fillStyle = road ? "#2f3236e6" : "#ffffffe6"; g.beginPath(); g.roundRect(0,0,cv.width,52,14); g.fill();
+    g.fillStyle = road ? "#fff" : "#2b2b2b"; g.textBaseline = "middle"; g.fillText(text,16,28);
+    const t = new THREE.CanvasTexture(cv); t.colorSpace = THREE.SRGBColorSpace;
+    const s = new THREE.Sprite(new THREE.SpriteMaterial({map:t, sizeAttenuation:false, depthTest:false, fog:false})); s.scale.set(cv.width*.00042, 52*.00042, 1); s.position.set(x, height(x,z)+up, z); s.renderOrder = 5; far.add(s); };
+  
+  }
+/* the hills and mountains, 16 km each way; fine near the house, coarse far off */
+if (tiles.size) {
+  const axis = (lo,hi) => { const a = [lo,hi]; for (let i = -150; i <= 150; i++) { const u = i/150, c = Math.sign(u)*(220*Math.abs(u) + 15780*Math.abs(u)**3); if (Math.abs(c-lo) > 1 && Math.abs(c-hi) > 1) a.push(c); } return a.sort((p,q) => p-q); };
+  const xs = axis(BOX[0],BOX[1]), zs = axis(BOX[2],BOX[3]), P = [], Cl = [], I = [], col = new THREE.Color();
+  const bands = [[1,0x6f93ad],[2,0x92a276],[260,0x92a276],[420,0x95966e],[650,0x8f8a74],[900,0x928f87],[1100,0xb4b2ac]];
+  for (const z of zs) for (const x of xs) { const y = anyH(x,z), a = y+165; P.push(x,y,z);
+    let k = 1; while (k < bands.length-1 && a > bands[k][0]) k++; const [a0,c0] = bands[k-1], [a1,c1] = bands[k];
+    col.setHex(c0).lerp(new THREE.Color(c1), Math.min(1, Math.max(0, (a-a0)/(a1-a0)))); Cl.push(col.r,col.g,col.b); }
+  const W = xs.length;
+  for (let j = 0; j < zs.length-1; j++) for (let i = 0; i < W-1; i++) { if (xs[i] >= BOX[0] && xs[i+1] <= BOX[1] && zs[j] >= BOX[2] && zs[j+1] <= BOX[3]) continue;
+    const a = j*W+i; I.push(a,a+W,a+1, a+1,a+W,a+W+1); }
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(P,3)); g.setAttribute("color", new THREE.Float32BufferAttribute(Cl,3)); g.setIndex(I); g.computeVertexNormals();
+  const m = new THREE.Mesh(g, new THREE.MeshLambertMaterial({vertexColors:true})); far.add(m); }
+
+// trees from the scan: soft see-through mounds, thinned out, leaving room round the buildings and the boundary readable
+const trees = new THREE.Group(); S.add(trees);
+const open_ = [];
+for (const t of D.trees) { const x = X(t[0])+.5, z = Z(t[1])+.5, r = t[3];
+  if (Math.hypot(x-1, z-13) > 16 && Math.hypot(x-9.4, z+5.6) > 16 && !open_.some(o => Math.hypot(o[0]-x, o[1]-z) < (o[2]+r)*.95)) open_.push([x,z,r]); }
+const crown = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1,2), new THREE.MeshLambertMaterial({color:0x5f7d4c, transparent:true, opacity:.55, depthWrite:false}), open_.length);
+const Q = new THREE.Quaternion();
+open_.forEach(([x,z,r],i) => { const rr = r*.85; crown.setMatrixAt(i, M.compose(V3(x, height(x,z)+rr*.5, z), Q, V3(rr,rr*.8,rr))); });
+trees.add(crown);
+let treesOn = true; const tb = document.getElementById("t"); tb.onclick = () => { treesOn = !treesOn; trees.visible = treesOn; tb.classList.toggle("off", !treesOn); };
+
+const views = {splay:[-49,16,-21], gable:[28,9,-4], gate:[-58,14,-16], east:[40,24,26], top:[0,85,1], west:[-48,26,-6], south:[12,20,48], north:[6,22,-46]};
+const q_ = new URLSearchParams(location.search);
+O.target.set(4, 4, 8); if (q_.get("v") === "splay") O.target.set(-43, height(-43,-9.5), -9.5); C.position.set(...(views[q_.get("v")] || views.east)).add(O.target); if (q_.get("v") === "splay") C.position.copy(O.target).add(V3(2,20,1)); O.maxPolarAngle = 1.52; O.screenSpacePanning = false; O.mouseButtons = {LEFT:THREE.MOUSE.PAN, MIDDLE:THREE.MOUSE.DOLLY, RIGHT:THREE.MOUSE.ROTATE}; O.touches = {ONE:THREE.TOUCH.PAN, TWO:THREE.TOUCH.DOLLY_ROTATE}; O.update();
+if (q_.get("trees") === "0") tb.click();
+const plain = {hard:mat(0xc9c5b6), track:mat(0xb3a988)};
+const tidy = on => { patches.forEach(o => { o.userData.tex ||= o.material; const c = o.userData.tex; o.material = on ? (c === mossy || c === cobble ? plain.track : plain.hard) : c; }); outlines.forEach(l => l.visible = !on); };
+tidy(true);
+// photo matching: each listing photo (and Street View) has a solved camera in model/cameras.json
+const cams = await (await fetch("model/cameras.json", {cache:"no-store"})).json();
+const nextDoor = (() => { const g = new THREE.Group(); S.add(g); g.visible = false;
+  /* corners are pixels in photo 23 (1024 wide), pushed out along that camera to the house's distance */
+  const c = cams.find(c => c.n === 23), eye = V3(...c.pos), turn = new THREE.Euler(c.rot[1], c.rot[0], c.rot[2], "YXZ"), f = c.f*1024, hh = 1024/c.aspect/2;
+  const at = (u,v,D=21) => { const d = V3((u-512)/f, (hh-v)/f, -1).applyEuler(turn); return eye.clone().addScaledVector(d, D/Math.hypot(d.x,d.z)); };
+  const granite = mat(0x9d9e97), roof = mat(0x6c6e72, {emissive:0x1c1c1e}), pts = l => l.map(p => at(...p));
+  const front = [[918,470],[918,236],[971,188],[1045,252],[1045,470]];
+  face(pts(front), granite, g);
+  for (const [i,j] of [[0,1],[4,3]]) face([at(...front[i]), at(...front[j]), at(...front[j],26), at(...front[i],26)], granite, g);
+  face([at(912,242,20.8), at(971,187,20.8), at(971,187,26), at(912,242,26)], roof, g);
+  face([at(971,187,20.8), at(1050,258,20.8), at(1050,258,26), at(971,187,26)], roof, g);
+  face(pts([[914,235,20.7],[914,229,20.7],[971,180,20.7],[971,188,20.7]]), mat(0x55585a), g);
+  face(pts([[916,230,20.6],[916,160,20.6],[973,155,20.6],[973,190,20.6]]), granite, g);                                  /* chimney stack */
+  face(pts([[912,162,20.5],[912,151,20.5],[976,146,20.5],[976,157,20.5]]), mat(0xb9b8ae), g);
+  for (const u of [924,938,952,964]) face(pts([[u,152,20.5],[u,142,20.5],[u+7,141,20.5],[u+7,151,20.5]]), mat(0x9a6a50), g);
+  face(pts([[984,315,20.9],[984,281,20.9],[1012,281,20.9],[1012,315,20.9]]), mat(0xe8e8e4), g);
+  face(pts([[987,312,20.85],[987,284,20.85],[1009,284,20.85],[1009,312,20.85]]), mat(0x3b4650), g);
+  return g; })();
+/* ---------- walk-through: the outdoor photos in walking order, a camera for each (model/tour.json) ---------- */
+const allTour = await (await fetch("model/tour.json", {cache:"no-store"})).json(), BLD = await (await fetch("model/buildings.json", {cache:"no-store"})).json();
+let tour = allTour, iso = null;
+const num = document.getElementById("num"), bar = document.getElementById("bar"), thumb = document.getElementById("thumb"), playBtn = document.getElementById("play");
+const src = c => `model/photos/${c.n}.jpg`;
+let at = -1, walking = false, playing = false, move = null, hold = 0;
+const lens = (c, win) => 2*Math.atan(.5/c.f/Math.min(c.aspect, win))*180/Math.PI;
+function fit() {
+  const c = tour[at];
+  const w = innerWidth, hh = innerHeight;
+  R.setSize(w, hh); Object.assign(R.domElement.style, {position:"fixed", left:"0px", top:"0px"});
+  C.aspect = w/hh; C.near = c || walking ? .2 : 1; C.fov = c ? (move ? C.fov : lens(c, C.aspect)) : walking ? 70 : 40; C.updateProjectionMatrix();
+}
+const crowns = trees.children[0], treeAt = Array.from({length:crowns.count}, (_,i) => { const m = new THREE.Matrix4(); crowns.getMatrixAt(i, m); return m; });
+const keepClear = [[lanePts, 5.5], [drivePts, 4], [spurPts, 3.5], [barnDrivePts, 4], ...RD.ways.filter(w => w.k !== "water").map(w => [w.p, w.k === "main" ? 6.5 : 4.5]),
+  ...["road","past","middle","fill","yard","pathW","pathE","step","path","trackR","trackL","top","patio"].map(k => [[...C_[k], C_[k][0]], 1.6]), [[[-40.5,-10.7],[-42.4,-7.8],[-40,-3.6],[-35.6,-2.4],[-32.8,-4.8],[-34.8,-8.6],[-37.6,-11.2]], 2]];
+const nearLine = (x, z, pts, r) => { for (let k = 1; k < pts.length; k++) { const a = pts[k-1], b = pts[k], ux = b[0]-a[0], uz = b[1]-a[1], t = Math.max(0, Math.min(1, ((x-a[0])*ux+(z-a[1])*uz)/(ux*ux+uz*uz || 1)));
+  if (Math.hypot(x-a[0]-ux*t, z-a[1]-uz*t) < r) return true; } return false; };
+const onWay = treeAt.map(m => { const x = m.elements[12], z = m.elements[14], rad = Math.hypot(m.elements[0], m.elements[1], m.elements[2])*.5; return keepClear.some(([pts, r]) => nearLine(x, z, pts, r+rad)); });
+const clearTrees = p => { const q = new THREE.Vector3(), none = new THREE.Matrix4().makeScale(0,0,0);   /* none on a road or path, or right on top of the camera */
+  treeAt.forEach((m,i) => { q.setFromMatrixPosition(m); crowns.setMatrixAt(i, onWay[i] || (p && Math.hypot(q.x-p[0], q.z-p[2]) < 7) ? none : m); }); crowns.instanceMatrix.needsUpdate = true; };
+clearTrees(null);
+/* one look for the whole tour (turf, textured paths, trees as toggled); only the few things a photo doesn't show are hidden, once the camera has arrived */
+const hides = n => { van.visible = n !== 40 && n !== 26; vanPanels.forEach(m => m.visible = van.visible); behindParts.forEach(m => m.visible = n !== 9); poleParts.forEach(m => m.visible = n !== 19); };
+const scene = c => { const on = !!c;
+  trees.visible = treesOn && !iso; clearTrees(on ? c.pos : null); tidy(!on); outlines.forEach(o => o.visible = false); land.material = on ? turf : aerial;
+  nextDoor.visible = false; neighbours.forEach(g => g.visible = !iso); hides(null);
+  far.children.forEach(o => { if (o.isSprite) o.visible = !on; }); };
+const setPlaying = v => { playing = v; playBtn.textContent = v ? "❚❚" : "▶"; playBtn.title = v ? "Pause" : "Play"; };
+/* ---------- walking between stops: like a person on foot: constant pace on the ground, round the buildings and through the gateway, turning to face each photo on arrival ---------- */
+const quad = (x, z, w, d) => [[x-w,z-d],[x+w,z-d],[x+w,z+d],[x-w,z+d]];
+const railing = (a, b, w) => { const dx = b[0]-a[0], dz = b[1]-a[1], l = Math.hypot(dx,dz), nx = -dz/l*w, nz = dx/l*w; return [[a[0]+nx,a[1]+nz],[b[0]+nx,b[1]+nz],[b[0]-nx,b[1]-nz],[a[0]-nx,a[1]-nz]]; };
+const solids = [{p:[[-7,12],[-.7,7.6],[1,9],[6,16.5],[7.2,20.3],[4.6,22.2],[-1.7,20.6]], wide:2.2, core:-.3},          /* cottage with conservatory and shed */
+  {p:[[2.4,-9.6],[7,-13.3],[16.4,-1.6],[11.9,2.1]], wide:2.2, core:-.3},                                               /* barn */
+  {p:[[12.5,-17.4],[15.9,-16.6],[15.9,-16.2],[12.5,-17]], wide:1.8, core:0},
+  ...NB.buildings.map(b => ({p:b.q, wide:1.8, core:-.3})),
+  {p:quad(-40.45,-10.6,.45,.45), wide:.9, core:0}, {p:quad(-42.4,-7.55,.45,.45), wide:.9, core:0},                      /* gate posts */
+  {p:(() => { const [vx,vz,vy] = SH.van, cs = Math.cos(vy), sn = Math.sin(vy); return [[-1.2,-3.2],[1.2,-3.2],[1.2,3.2],[-1.2,3.2]].map(([lx,lz]) => [vx+lx*cs+lz*sn, vz-lx*sn+lz*cs]); })(), wide:1.7, core:0},      /* the caravan */
+  {p:railing([-40.45,-10.6],[-42.65,-15.9],.2), wide:.8, core:0}, {p:railing([-42.4,-7.6],[-47.6,-2.8],.2), wide:.8, core:0}];   /* the railings either side */
+const hull = (pts, grow) => { const cx = pts.reduce((s,p) => s+p[0], 0)/pts.length, cz = pts.reduce((s,p) => s+p[1], 0)/pts.length;
+  return pts.map(([x,z]) => { const d = Math.hypot(x-cx, z-cz) || 1; return [x+(x-cx)/d*grow, z+(z-cz)/d*grow]; }); };
+const crosses = (a, b, poly) => { let t0 = 0, t1 = 1;                         /* does the segment a-b pass through the convex polygon? (Liang-Barsky) */
+  const area = poly.reduce((s,p,i) => { const q = poly[(i+1)%poly.length]; return s + p[0]*q[1]-q[0]*p[1]; }, 0) > 0 ? 1 : -1;
+  for (let i = 0; i < poly.length; i++) { const p = poly[i], q = poly[(i+1)%poly.length], nx = (q[1]-p[1])*area, nz = -(q[0]-p[0])*area;
+    const den = (b[0]-a[0])*nx + (b[1]-a[1])*nz, num = (p[0]-a[0])*nx + (p[1]-a[1])*nz;
+    if (Math.abs(den) < 1e-9) { if (num < 0) return false; continue; }
+    const t = num/den; if (den > 0) t1 = Math.min(t1, t); else t0 = Math.max(t0, t); if (t0 >= t1) return false; }
+  return t1 - t0 > .02; };
+const into = (p, poly) => crosses(p, [p[0]+.01, p[1]], poly) || crosses(p, [p[0], p[1]+.01], poly);
+function route(a, b) {                                                      /* shortest way from a to b that stays clear of every building, post and railing */
+  const live = solids.filter(s => !into(a, hull(s.p, s.core)) && !into(b, hull(s.p, s.core))), core = live.map(s => hull(s.p, s.core)), nodes = [a, b];
+  live.forEach(s => hull(s.p, s.wide).forEach(v => { if (!core.some(c => into(v, c))) nodes.push(v); }));
+  const clear = (p, q) => !core.some(s => crosses(p, q, s));
+  const dist = nodes.map(() => Infinity), prev = nodes.map(() => -1), done = nodes.map(() => false); dist[0] = 0;
+  for (;;) { let u = -1; nodes.forEach((_, i) => { if (!done[i] && (u < 0 || dist[i] < dist[u])) u = i; }); if (u < 0 || u === 1) break; done[u] = true;
+    nodes.forEach((n, v) => { if (done[v]) return; const d = dist[u] + Math.hypot(n[0]-nodes[u][0], n[1]-nodes[u][1]); if (d < dist[v] && clear(nodes[u], n)) { dist[v] = d; prev[v] = u; } }); }
+  if (prev[1] < 0) return [a, b];
+  const out = []; for (let v = 1; v >= 0; v = prev[v]) { out.unshift(nodes[v]); if (v === 0) break; } return out; }
+const wrap = a => Math.atan2(Math.sin(a), Math.cos(a)), sm = x => { x = Math.max(0, Math.min(1, x)); return x*x*(3-2*x); };
+function walkTo(a, via, b) { const w = [a, ...(via || []), b]; let out = [a]; for (let k = 1; k < w.length; k++) out = out.concat(route(w[k-1], w[k]).slice(1)); return out; }
+window.__route = walkTo; window.__solids = solids; window.__g = {into, crosses, hull, route, S, THREE};
+function show(i) {
+  stopWalking(false); const entering = at < 0;
+  at = (i + tour.length) % tour.length; const c = tour[at];
+  const p1 = V3(...c.pos);
+  if (entering) { C.position.set(-60, height(-60,19)+1.7, 19); C.rotation.set(0, Math.atan2(-(c.pos[0]+60), -(c.pos[2]-19)), 0, "YXZ"); }   /* begin out on the lane, a short walk from the gate */
+  const e0 = new THREE.Euler().setFromQuaternion(C.quaternion, "YXZ"), p0 = C.position.clone();
+  O.enabled = false; scene(c); thumb.src = src(c); num.textContent = `${at+1} / ${tour.length}`; bar.classList.add("on");
+  new Image().src = src(tour[(at+1) % tour.length]);
+  const pts = walkTo([p0.x, p0.z], c.via, [p1.x, p1.z]), seg = pts.slice(1).map((q, k) => Math.hypot(q[0]-pts[k][0], q[1]-pts[k][1])), L = seg.reduce((s, v) => s+v, 0);
+  move = {pts, seg, L, s:0, speed:Math.max(4, L/9), f0:C.fov, lift0:p0.y-height(p0.x,p0.z)-1.7, lift1:p1.y-height(p1.x,p1.z)-1.7, walked:0, turn:0,
+          yaw:e0.y, pitch:e0.x, y1:c.rot[0], p1:c.rot[1], r1:c.rot[2]};
+  hold = 0; fit();
+}
+function step(dt) {                                                        /* called every frame while in the walk-through */
+  const c = tour[at];
+  if (move) { const m = move;
+    if (m.s < m.L) {                                                       /* walking: eyes on the way ahead */
+      m.s = Math.min(m.L, m.s + m.speed*dt); m.walked += dt;
+      let k = 0, s = m.s; while (k < m.seg.length-1 && s > m.seg[k]) { s -= m.seg[k]; k++; }
+      const a = m.pts[k], b = m.pts[k+1] || a, f = m.seg[k] ? Math.min(1, s/m.seg[k]) : 1, x = a[0]+(b[0]-a[0])*f, z = a[1]+(b[1]-a[1])*f;
+      C.position.set(x, height(x,z) + 1.7 + Math.sin(m.walked*7.5)*.025 + m.lift0*(1-sm(m.s/8)) + m.lift1*sm((m.s-(m.L-8))/8), z);
+      if (b[0] !== a[0] || b[1] !== a[1]) m.yaw += wrap(Math.atan2(-(b[0]-a[0]), -(b[1]-a[1])) - m.yaw)*Math.min(1, dt*4);
+      m.pitch += (-.04 - m.pitch)*Math.min(1, dt*3); C.rotation.set(m.pitch, m.yaw, 0, "YXZ");
+      C.fov = m.f0 + (lens(c, C.aspect) - m.f0)*sm(m.s/m.L); C.updateProjectionMatrix();
+      if (m.s >= m.L) { m.yaw0 = m.yaw; m.pitch0 = m.pitch; } return; }
+    m.turn = Math.min(1, m.turn + dt/.8); const w = sm(m.turn);          /* arrived: turn round to the photo's view, the way a person would */
+    C.position.set(...c.pos); C.rotation.set(m.pitch0 + (m.p1-m.pitch0)*w, m.yaw0 + wrap(m.y1-m.yaw0)*w, m.r1*w, "YXZ");
+    if (m.turn >= 1) { move = null; fit(); hides(c.n); } return; }
+  if (!playing) return;
+  hold += dt;
+  if (hold > (c.pause || 1)) { if (at === tour.length-1) finish(); else show(at+1); }                                  /* a second's pause on each photo, then on to the next */
+}
+function leave() {
+  if (at < 0) return;
+  at = -1; move = null; setPlaying(false); scene(null); O.enabled = true; bar.classList.remove("on");
+  C.position.set(...views.east).add(O.target); O.update(); fit();
+}
+const go = i => { setPlaying(false); show(i); };
+document.getElementById("next").onclick = () => go(at+1);
+document.getElementById("prev").onclick = () => go(at < 0 ? tour.length-1 : at-1);
+document.getElementById("shut").onclick = leave;
+const play = () => { if (playing) return setPlaying(false); setPlaying(true); if (at < 0) show(0); else hold = 2.5; };
+playBtn.onclick = play;
+thumb.src = src(tour[0]); num.textContent = `1 / ${tour.length}`;
+const modal = document.getElementById("modal"), big = modal.querySelector("img");
+const closeModal = () => modal.classList.remove("on");
+thumb.onclick = () => { if (at < 0) return go(0); setPlaying(false); big.src = src(tour[at]); modal.classList.add("on"); };
+modal.onclick = closeModal;
+addEventListener("keydown", e => { if (e.key === "ArrowRight") go(at+1); if (e.key === "ArrowLeft") go(at < 0 ? tour.length-1 : at-1); if (e.key === "Escape") { if (modal.classList.contains("on")) closeModal(); else if (walking) stopWalking(); else leave(); }
+  if (e.code === "Space") { e.preventDefault(); if (e.target.tagName === "BUTTON") e.target.blur(); play(); } });
+/* one house on its own: everything outside a box round it is clipped away, and the tour shows only that house's photos */
+const HOUSE = {cottage:{box:[-14,14,4.2,28], look:[0,3,15], from:[16,10,16]}, barn:{box:[-2,22,-19,4.2], look:[9,2,-6], from:[22,13,24]}};
+R.localClippingEnabled = true;
+const clipMats = new Set([turf, aerial]); S.traverse(o => { if (o.isMesh) [].concat(o.material).forEach(m => clipMats.add(m)); });
+const bldBtn = document.getElementById("bld");
+/* ---------- the floor plans laid into each house, cut away at knee height like a dolls' house, with the interior photos pinned to their rooms (model/plans.json) ---------- */
+const PL = await (await fetch("model/plans.json", {cache:"no-store"})).json();
+const planGroup = new THREE.Group(); S.add(planGroup); planGroup.visible = false;
+const pinMeshes = [], pinCol = {sure:"#2e9e4f", likely:"#e0a020", unsure:"#d04040"};
+const planMat = [mat(0xe9e2d2), mat(0xd9ccb0), mat(0xc8bfae)], wallMat = mat(0xf4f1ea);
+function planWorld(k, px, py) { const P = PL[k], s = PL.scale, u = P.up, r = [-u[1], u[0]], a = (px-P.anchor[0])/s, b = -(py-P.anchor[1])/s;
+  return [P.world[0] + a*r[0] + b*u[0], P.world[1] + a*r[1] + b*u[1]]; }
+for (const k of ["cottage", "barn"]) { const P = PL[k], yaw = Math.atan2(P.up[0], P.up[1]);
+  P.floors.forEach((rooms, fl) => { const g = new THREE.Group(); g.userData = {k, fl}; planGroup.add(g); const y = P.y0 + fl*2.55;
+    rooms.forEach(([nm, x0, y0, x1, y1], i) => { const c = planWorld(k, (x0+x1)/2, (y0+y1)/2), w = (x1-x0)/PL.scale, d = (y1-y0)/PL.scale;
+      const f = new THREE.Mesh(new THREE.BoxGeometry(w, .08, d), planMat[i%3]); f.position.set(c[0], y+.02, c[1]); f.rotation.y = yaw; g.add(f);
+      for (const [dx, dz, ww, dd] of [[0,-d/2,w,.12],[0,d/2,w,.12],[-w/2,0,.12,d],[w/2,0,.12,d]]) { const m = new THREE.Mesh(new THREE.BoxGeometry(ww, 1.3, dd), wallMat), cs = Math.cos(yaw), sn = Math.sin(yaw);
+        m.position.set(c[0]+dx*cs+dz*sn, y+.7, c[1]-dx*sn+dz*cs); m.rotation.y = yaw; g.add(m); } });
+    P.pins.filter(p => p[1] === fl).forEach(([n, , px, py, q]) => { const cv = document.createElement("canvas"); cv.width = cv.height = 64; const x = cv.getContext("2d");
+      x.fillStyle = pinCol[q]; x.beginPath(); x.arc(32, 32, 28, 0, 7); x.fill(); x.fillStyle = "#fff"; x.font = "bold 30px system-ui"; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText(n, 32, 34);
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv), depthTest:false})); const c = planWorld(k, px, py); sp.position.set(c[0], y+1.5, c[1]); sp.scale.set(.7, .7, 1); sp.renderOrder = 9; sp.userData.photo = n; g.add(sp); pinMeshes.push(sp); }); }); }
+const planBtn = document.getElementById("plan"); let planState = 0;
+function setPlan(st) { planState = st; planBtn.textContent = ["Plan", "Ground", "Upper"][st];
+  if (st && !iso) setHouse("cottage");
+  planGroup.visible = st > 0 && !!iso;
+  planGroup.children.forEach(g => g.visible = !!iso && g.userData.k === iso && g.userData.fl === st-1);
+  const cut = st && iso ? new THREE.Plane(V3(0,-1,0), PL[iso].y0 + (st-1)*2.55 + 1.4) : null;
+  clipMats.forEach(m => { if (m && m.isMaterial) { const base = m.clippingPlanes ? m.clippingPlanes.filter(p => p.normal.y === 0) : []; m.clippingPlanes = cut ? [...base, cut] : (base.length ? base : null); m.needsUpdate = true; } }); }
+planBtn.onclick = () => setPlan((planState+1) % 3);
+let down = null; R.domElement.addEventListener("pointerdown", e => down = [e.clientX, e.clientY]);
+R.domElement.addEventListener("pointerup", e => { if (!down || Math.hypot(e.clientX-down[0], e.clientY-down[1]) > 4 || !planGroup.visible) return;
+  const v = new THREE.Vector2(e.clientX/innerWidth*2-1, -(e.clientY/innerHeight*2-1)), rc = new THREE.Raycaster(); rc.setFromCamera(v, C);
+  const hit = rc.intersectObjects(pinMeshes.filter(p => p.parent.visible), false)[0]; if (hit) { big.src = `model/listing/${hit.object.userData.photo}.jpg`; modal.classList.add("on"); } });
+function setHouse(k) {
+  if (at >= 0) leave(); iso = k; if (typeof setPlan === "function" && planState && !k) setPlan(0);
+  let planes = null;
+  if (k) { const [x0,x1,z0,z1] = HOUSE[k].box; planes = [[1,0,0,-x0],[-1,0,0,x1],[0,0,1,-z0],[0,0,-1,z1]].map(([a,b,c,d]) => new THREE.Plane(V3(a,b,c), d)); }
+  clipMats.forEach(m => { if (m && m.isMaterial) { m.clippingPlanes = planes; m.needsUpdate = true; } });
+  far.visible = !k; neighbours.forEach(g => g.visible = !k); trees.visible = treesOn && !k;
+  tour = k ? allTour.filter(c => BLD[k].tour.includes(c.n)).sort((a, b) => BLD[k].tour.indexOf(a.n) - BLD[k].tour.indexOf(b.n)) : allTour;
+  thumb.src = src(tour[0]); num.textContent = `1 / ${tour.length}`;
+  bldBtn.textContent = k ? k[0].toUpperCase() + k.slice(1) : "Both";
+  if (k) { const h = HOUSE[k]; O.target.set(...h.look); C.position.set(...h.from).add(O.target); O.update(); }
+}
+bldBtn.onclick = () => setHouse(iso === null ? "cottage" : iso === "cottage" ? "barn" : null);
+addEventListener("resize", fit);
+if (q_.has("photo")) show(+q_.get("photo"));
+else if (!q_.has("v")) { O.target.set(-41.4, height(-41.4,-9.1)+1.5, -9.1); C.position.set(-52, height(-52,-4)+4, -4); O.update(); }   /* open at the gate, looking in */
+/* when the tour ends: stop, leave play mode, and rise to a bird's-eye view over the whole property */
+let fly = null;
+const finish = () => { const p0 = C.position.clone(), t0 = C.getWorldDirection(V3()).multiplyScalar(12).add(p0);
+  leave(); O.target.copy(t0); C.position.copy(p0);
+  fly = {t:0, p0, t0, p1:V3(26,46,34).add(V3(2,0,10)), t1:V3(2,2,10)}; O.enabled = false; };
+/* ---------- walk mode: eye height on the ground; drag to look, WASD to walk, click the ground to go there ---------- */
+const walkBtn = document.getElementById("walk"), picBtn = document.getElementById("pic"), compass = document.getElementById("compass"), needle = document.getElementById("needle");
+const held = new Set(), ray = new THREE.Raycaster(); let last = performance.now(), yaw = 0, pitch = 0, glide = null, drag = null;
+addEventListener("keydown", e => { if (!e.metaKey && !e.ctrlKey) held.add(e.code); }); addEventListener("keyup", e => held.delete(e.code)); addEventListener("blur", () => held.clear());
+function startWalking() {
+  if (at >= 0) leave();
+  const f = O.target.clone().sub(C.position).setY(0); yaw = Math.atan2(-f.x, -f.z); pitch = -.05; glide = null;
+  const sx = O.target.x + Math.sin(yaw)*7, sz = O.target.z + Math.cos(yaw)*7;     /* start a few steps back from where you were looking */
+  C.position.set(sx, anyH(sx, sz) + 1.7, sz);
+  walking = true; O.enabled = false; walkBtn.classList.add("on"); fit();
+}
+function stopWalking(restore = true) {
+  if (!walking) return;
+  walking = false; glide = null; walkBtn.classList.remove("on"); O.target.set(C.position.x, anyH(C.position.x, C.position.z), C.position.z);
+  if (restore) { C.position.set(...views.east).add(O.target); C.rotation.set(0,0,0); O.enabled = true; O.update(); }
+  fit();
+}
+walkBtn.onclick = () => walking ? stopWalking() : startWalking();
+picBtn.onclick = () => { const hide = thumb.style.display !== "none"; thumb.style.display = num.style.display = hide ? "none" : ""; picBtn.classList.toggle("off", hide); };
+compass.onclick = () => { if (at >= 0) return; if (walking) { yaw = 0; return; } const o = C.position.clone().sub(O.target); C.position.set(O.target.x, C.position.y, O.target.z + Math.hypot(o.x, o.z)); O.update(); };
+const cv_ = R.domElement;
+cv_.addEventListener("pointerdown", e => { if (walking) { drag = {x:e.clientX, y:e.clientY, moved:false}; cv_.setPointerCapture(e.pointerId); } });
+cv_.addEventListener("pointermove", e => { if (!walking || !drag) return; const dx = e.clientX-drag.x, dy = e.clientY-drag.y;
+  if (Math.abs(dx)+Math.abs(dy) > 3) drag.moved = true; drag.x = e.clientX; drag.y = e.clientY; yaw += dx*.0045; pitch = Math.max(-1.4, Math.min(1.4, pitch + dy*.0045)); });
+cv_.addEventListener("pointerup", e => { if (!walking || !drag) return; const was = drag; drag = null; if (was.moved) return;
+  ray.setFromCamera(new THREE.Vector2(e.clientX/innerWidth*2-1, -(e.clientY/innerHeight*2-1)), C); const hit = ray.intersectObject(land)[0];
+  if (hit) glide = {x0:C.position.x, z0:C.position.z, x1:hit.point.x, z1:hit.point.z, t:0, dur:Math.max(.7, Math.hypot(hit.point.x-C.position.x, hit.point.z-C.position.z)/6)}; });
+const walkStep = dt => {
+  if (glide) { glide.t = Math.min(1, glide.t + dt/glide.dur); const k = glide.t, e = k < .5 ? 2*k*k : 1 - Math.pow(-2*k+2, 2)/2;
+    C.position.x = glide.x0 + (glide.x1-glide.x0)*e; C.position.z = glide.z0 + (glide.z1-glide.z0)*e; if (k === 1) glide = null; }
+  const has = k => held.has(k) ? 1 : 0, f = has("KeyW")-has("KeyS"), r = has("KeyD")-has("KeyA");
+  if (f || r) { glide = null; const sp = (held.has("ShiftLeft") || held.has("ShiftRight") ? 7 : 2.5)*dt;
+    C.position.x += (-Math.sin(yaw)*f + Math.cos(yaw)*r)*sp; C.position.z += (-Math.cos(yaw)*f - Math.sin(yaw)*r)*sp; }
+  C.position.y += (anyH(C.position.x, C.position.z) + 1.7 - C.position.y)*Math.min(1, dt*10);
+  C.rotation.set(pitch, yaw, 0, "YXZ");
+};
+R.setAnimationLoop(() => { const now = performance.now(), dt = Math.min(.1, (now-last)/1000); last = now;
+  if (fly) { fly.t = Math.min(1, fly.t + dt/4.5); const w = sm(fly.t); C.position.lerpVectors(fly.p0, fly.p1, w); O.target.lerpVectors(fly.t0, fly.t1, w); C.lookAt(O.target);
+    if (fly.t >= 1) { fly = null; O.enabled = true; O.update(); } }
+  else if (walking) walkStep(dt); else if (at < 0) O.update(); else step(dt);
+  const f = C.getWorldDirection(V3()), o = C.position.clone().sub(O.target), az = walking || at >= 0 ? Math.atan2(-f.x, -f.z) : Math.atan2(o.x, o.z);
+  needle.style.transform = `rotate(${az*180/Math.PI}deg)`; R.render(S,C); });
+</script>
